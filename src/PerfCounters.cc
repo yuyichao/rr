@@ -93,6 +93,7 @@ enum CpuMicroarch {
   FirstARM,
   ARMNeoverseN1 = FirstARM,
   ARMNeoverseE1,
+  ARMNeoverseV1,
   ARMCortexA55,
   ARMCortexA75,
   ARMCortexA76,
@@ -180,6 +181,8 @@ static const PmuConfig pmu_configs[] = {
   // 0x6F == STREX_SPEC - Speculatively executed strex instructions
   // 0x11 == CPU_CYCLES - Cycle
   { ARMNeoverseN1, "ARM Neoverse N1", 0x21, 0, 0x6F, 1000, PMU_TICKS_TAKEN_BRANCHES,
+    "armv8_pmuv3_0", 0x11, -1, -1 },
+  { ARMNeoverseV1, "ARM Neoverse V1", 0x21, 0, 0x6F, 1000, PMU_TICKS_TAKEN_BRANCHES,
     "armv8_pmuv3_0", 0x11, -1, -1 },
   { ARMCortexA76, "ARM Cortex A76", 0x21, 0, 0x6F, 10000, PMU_TICKS_TAKEN_BRANCHES,
     "armv8_pmuv3", 0x11, -1, -1 },
