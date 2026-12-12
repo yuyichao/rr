@@ -105,8 +105,23 @@ static size_t get_reg(const Registers& regs, const ExtraRegisters& extra_regs,
   return num_bytes;
 }
 
-static bool set_reg(Task* target, const GdbServerRegisterValue& reg) {
+static bool set_reg(Task* target, const GdbServerRegisterValue& reg,
+                    const TargetDescription& desc) {
   if (!reg.defined) {
+    return false;
+  }
+
+  if (desc.aarch64_z_size()) {
+    auto extra_regs_p = target->extra_regs_fallible();
+    ASSERT(target, extra_regs_p) << "Task died";
+    ExtraRegisters extra_regs = *extra_regs_p;
+    if (extra_regs.aarch64_write_vec_register(reg.name, reg.data(),
+                                              reg.size)) {
+      target->set_extra_regs(extra_regs);
+      return true;
+    }
+  }
+  if (reg.size > GdbServerRegisterValue::MAX_SIZE) {
     return false;
   }
 
@@ -133,10 +148,22 @@ static bool set_reg(Task* target, const GdbServerRegisterValue& reg) {
  */
 GdbServerRegisterValue GdbServer::get_reg(const Registers& regs,
                                     const ExtraRegisters& extra_regs,
-                                    GdbServerRegister which) {
+                                    GdbServerRegister which,
+                                    const TargetDescription* desc) {
   GdbServerRegisterValue reg;
-  memset(&reg, 0, sizeof(reg));
   reg.name = which;
+  if (desc && desc->aarch64_z_size() &&
+      extra_regs.aarch64_read_vec_register(which, desc->aarch64_z_size(),
+                                           desc->aarch64_sme_vl(),
+                                           reg.large)) {
+    reg.size = reg.large.size();
+    reg.defined = true;
+    if (reg.size <= GdbServerRegisterValue::MAX_SIZE) {
+      memcpy(reg.value, reg.large.data(), reg.size);
+      reg.large.clear();
+    }
+    return reg;
+  }
   reg.size = rr::get_reg(regs, extra_regs, &reg.value[0], which, &reg.defined);
   return reg;
 }
@@ -199,7 +226,7 @@ void GdbServer::dispatch_regs_request(const Registers& regs,
   vector<GdbServerRegisterValue> rs;
   rs.reserve(registers.size());
   for (const auto r : registers) {
-    rs.push_back(get_reg(regs, extra_regs, r));
+    rs.push_back(get_reg(regs, extra_regs, r, &dbg->target_description()));
   }
   dbg->reply_get_regs(rs);
 }
@@ -631,7 +658,8 @@ void GdbServer::dispatch_debugger_request(Session& session,
     }
     case DREQ_GET_REG: {
       GdbServerRegisterValue reg =
-          get_reg(target->regs(), *target->extra_regs_fallible(), req.reg().name);
+          get_reg(target->regs(), *target->extra_regs_fallible(), req.reg().name,
+                  &dbg->target_description());
       dbg->reply_get_reg(reg);
       return;
     }
@@ -655,7 +683,7 @@ void GdbServer::dispatch_debugger_request(Session& session,
         dbg->reply_set_reg(false);
         return;
       }
-      if (!set_reg(target, req.reg())) {
+      if (!set_reg(target, req.reg(), dbg->target_description())) {
         LOG(warn) << "Attempt to set register " << req.reg().name << " failed";
       }
       dbg->reply_set_reg(true /*currently infallible*/);
@@ -2416,6 +2444,17 @@ const vector<GdbServerRegister>& GdbServer::target_registers(
       if (have_PAUTH) {
         register_description.push_back(DREG_PAUTH_DMASK);
         register_description.push_back(DREG_PAUTH_CMASK);
+      }
+      if (cpu_features & (1 << static_cast<uint8_t>(TargetFeature::SVE))) {
+        add_range(GdbServerRegister::DREG_SVE_P0,
+                  GdbServerRegister::DREG_SVE_VG);
+      }
+      if (cpu_features & (1 << static_cast<uint8_t>(TargetFeature::SME))) {
+        // ZA and ZT0 are last and are left out: they are large and rarely
+        // wanted, and the debugger asks for registers missing at the end
+        // one by one when it needs them.
+        register_description.push_back(DREG_SME_SVG);
+        register_description.push_back(DREG_SME_SVCR);
       }
       break;
     default:

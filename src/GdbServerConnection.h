@@ -84,7 +84,11 @@ inline std::ostream& operator<<(std::ostream& o, const ExtendedTaskId& t) {
  * many bytes of |value| are valid, if any.
  */
 struct GdbServerRegisterValue {
-  enum { MAX_SIZE = Registers::MAX_SIZE };
+  // Large enough for the longest AArch64 SVE Z register.
+  enum { MAX_SIZE = 256 };
+  GdbServerRegisterValue() : name(GdbServerRegister(0)), size(0), defined(false) {
+    memset(value, 0, sizeof(value));
+  }
   GdbServerRegister name;
   union {
     uint8_t value[MAX_SIZE];
@@ -95,6 +99,10 @@ struct GdbServerRegisterValue {
   };
   size_t size;
   bool defined;
+  // Holds the value instead of `value` when `size > MAX_SIZE`
+  // (the AArch64 SME ZA register).
+  std::vector<uint8_t> large;
+  const uint8_t* data() const { return size > MAX_SIZE ? large.data() : value; }
 };
 
 enum GdbRequestType {

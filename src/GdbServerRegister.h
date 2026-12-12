@@ -327,6 +327,21 @@ enum GdbServerRegister {
   DREG_PAUTH_DMASK,
   DREG_PAUTH_CMASK,
 
+  // org.gnu.gdb.aarch64.sve. That feature replaces aarch64-fpu.xml: Z0-Z31
+  // take the numbers of V0-V31 and are followed by FPSR and FPCR.
+  DREG_SVE_P0,
+  DREG_SVE_P15 = DREG_SVE_P0 + 15,
+  DREG_SVE_FFR,
+  DREG_SVE_VG,
+
+  // org.gnu.gdb.aarch64.sme
+  DREG_SME_SVG,
+  DREG_SME_SVCR,
+  DREG_SME_ZA,
+
+  // org.gnu.gdb.aarch64.sme2
+  DREG_SME_ZT0,
+
   DREG_NUM_LINUX_AARCH64,
 };
 

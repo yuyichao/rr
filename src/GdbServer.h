@@ -78,7 +78,8 @@ public:
    */
   static GdbServerRegisterValue get_reg(const Registers& regs,
                                   const ExtraRegisters& extra_regs,
-                                  GdbServerRegister which);
+                                  GdbServerRegister which,
+                                  const TargetDescription* desc = nullptr);
 
   // Null if this is an emergency debug session.
   ReplayTimeline* timeline() { return timeline_; }

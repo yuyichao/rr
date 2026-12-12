@@ -312,6 +312,95 @@ const uint8_t* ExtraRegisters::aarch64_zt() const {
   return aarch64_za() + size_t(header.sme_vl) * header.sme_vl;
 }
 
+static bool is_aarch64_vec_register(GdbServerRegister regno) {
+  return (DREG_V0 <= regno && regno <= DREG_V31) ||
+         (DREG_SVE_P0 <= regno && regno <= DREG_SME_ZT0);
+}
+
+bool ExtraRegisters::aarch64_read_vec_register(
+    GdbServerRegister regno, size_t z_size, size_t sme_vl,
+    std::vector<uint8_t>& value) const {
+  if (format_ != AARCH64_FPR || !is_aarch64_vec_register(regno)) {
+    return false;
+  }
+  auto header = aarch64_vec_header();
+  // The length of the SVE registers we have, 0 if there are none.
+  size_t vl = aarch64_sve_regs_vl();
+  const uint8_t* sve = aarch64_sve_regs();
+  value.clear();
+  if (DREG_V0 <= regno && regno <= DREG_V31) {
+    size_t i = regno - DREG_V0;
+    value.resize(z_size);
+    if (sve) {
+      memcpy(value.data(), sve + i * vl, min(vl, z_size));
+    }
+    // Bits [127:0] are always kept here.
+    memcpy(value.data(), data_.data() + i * 16, min<size_t>(16, z_size));
+  } else if (DREG_SVE_P0 <= regno && regno <= DREG_SVE_FFR) {
+    size_t i = regno - DREG_SVE_P0;
+    value.resize(z_size / 8);
+    if (sve) {
+      memcpy(value.data(), sve + 32 * vl + i * (vl / 8),
+             min(vl, z_size) / 8);
+    }
+  } else if (regno == DREG_SVE_VG) {
+    // Without SVE the Z registers are just the V registers.
+    uint64_t vg = (vl ? vl : 16) / 8;
+    value.resize(sizeof(vg));
+    memcpy(value.data(), &vg, sizeof(vg));
+  } else if (regno == DREG_SME_SVG) {
+    uint64_t svg = header.sme_vl / 8;
+    value.resize(sizeof(svg));
+    memcpy(value.data(), &svg, sizeof(svg));
+  } else if (regno == DREG_SME_SVCR) {
+    uint64_t svcr = ((header.flags & AARCH64_VEC_SM) ? 1 : 0) |
+                    ((header.flags & AARCH64_VEC_ZA) ? 2 : 0);
+    value.resize(sizeof(svcr));
+    memcpy(value.data(), &svcr, sizeof(svcr));
+  } else if (regno == DREG_SME_ZA) {
+    value.resize(sme_vl * sme_vl);
+    if (const uint8_t* za = aarch64_za()) {
+      size_t n = min<size_t>(header.sme_vl, sme_vl);
+      for (size_t row = 0; row < n; ++row) {
+        memcpy(value.data() + row * sme_vl, za + row * header.sme_vl, n);
+      }
+    }
+  } else {
+    DEBUG_ASSERT(regno == DREG_SME_ZT0);
+    value.resize(AARCH64_ZT_SIZE);
+    if (const uint8_t* zt = aarch64_zt()) {
+      memcpy(value.data(), zt, AARCH64_ZT_SIZE);
+    }
+  }
+  return true;
+}
+
+bool ExtraRegisters::aarch64_write_vec_register(GdbServerRegister regno,
+                                                const uint8_t* value,
+                                                size_t value_size) {
+  if (format_ != AARCH64_FPR || !is_aarch64_vec_register(regno)) {
+    return false;
+  }
+  size_t vl = aarch64_sve_regs_vl();
+  uint8_t* sve = aarch64_sve_regs_mutable();
+  if (DREG_V0 <= regno && regno <= DREG_V31) {
+    size_t i = regno - DREG_V0;
+    if (sve) {
+      memcpy(sve + i * vl, value, min(vl, value_size));
+    }
+    memcpy(data_.data() + i * 16, value, min<size_t>(16, value_size));
+  } else if (DREG_SVE_P0 <= regno && regno <= DREG_SVE_FFR) {
+    size_t i = regno - DREG_SVE_P0;
+    if (sve) {
+      memcpy(sve + 32 * vl + i * (vl / 8), value, min(vl / 8, value_size));
+    }
+  }
+  // The vector lengths and modes can't be changed this way, and the
+  // debugger has little reason to write ZA or ZT0 other than to restore
+  // what it read.
+  return true;
+}
+
 std::vector<uint8_t> ExtraRegisters::aarch64_tls_regset() const {
   // TPIDR followed by TPIDR2, if we have them.
   size_t end = min(data_.size(), AARCH64_VEC_HEADER_OFFSET);

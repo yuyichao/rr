@@ -87,7 +87,7 @@ unique_ptr<GdbServerConnection> GdbServerConnection::await_connection(
     const TraceReader* trace_reader) {
   auto dbg = make_unique<GdbServerConnection>(
       t->thread_group()->tguid(), debugger_type, features,
-      TargetDescription(t->arch(), trace_reader));
+      TargetDescription(t->arch(), trace_reader, t->extra_regs_fallible()));
   dbg->await_debugger(listen_fd);
   return dbg;
 }
@@ -559,24 +559,22 @@ bool GdbServerConnection::xfer(const char* name, char* args) {
 }
 
 /**
- * Format |value| into |buf| in the manner gdb expects.  |buf| must
- * point at a buffer with at least |1 + 2*GdbServerRegisterValue::MAX_SIZE| bytes
- * available.  Fewer bytes than that may be written, but |buf| is
- * guaranteed to be null-terminated.
+ * Append |reg| to |out| in the manner gdb expects.
  */
-static size_t print_reg_value(const GdbServerRegisterValue& reg, char* buf) {
-  parser_assert(reg.size <= GdbServerRegisterValue::MAX_SIZE);
+static void print_reg_value(const GdbServerRegisterValue& reg, string& out) {
   if (reg.defined) {
     /* gdb wants the register value in native endianness.
      * reg.value read in native endianness is exactly that.
      */
-    write_hex_string(reg.value, reg.size, buf, 1 + 2*GdbServerRegisterValue::MAX_SIZE);
-  } else {
+    static const char hex[] = "0123456789abcdef";
+    const uint8_t* data = reg.data();
     for (size_t i = 0; i < reg.size; ++i) {
-      strcpy(&buf[2 * i], "xx");
+      out.push_back(hex[data[i] >> 4]);
+      out.push_back(hex[data[i] & 0xf]);
     }
+  } else {
+    out.append(reg.size * 2, 'x');
   }
-  return reg.size * 2;
 }
 
 /**
@@ -594,11 +592,16 @@ static void read_reg_value(char** strp, GdbServerRegisterValue* reg) {
 
   reg->defined = true;
   reg->size = strlen(str) / 2;
+  uint8_t* value = reg->value;
+  if (reg->size > GdbServerRegisterValue::MAX_SIZE) {
+    reg->large.resize(reg->size);
+    value = reg->large.data();
+  }
   for (size_t i = 0; i < reg->size; ++i) {
     char tmp = str[2];
     str[2] = '\0';
 
-    reg->value[i] = strtoul(str, &str, 16);
+    value[i] = strtoul(str, &str, 16);
     parser_assert('\0' == *str);
 
     str[0] = tmp;
@@ -2022,27 +2025,25 @@ void GdbServerConnection::reply_get_offsets(/* TODO */) {
 }
 
 void GdbServerConnection::reply_get_reg(const GdbServerRegisterValue& reg) {
-  char buf[2 * GdbServerRegisterValue::MAX_SIZE + 1];
+  string buf;
 
   DEBUG_ASSERT(DREQ_GET_REG == req.type);
 
   print_reg_value(reg, buf);
-  write_packet(buf);
+  write_packet(buf.c_str());
 
   consume_request();
 }
 
 void GdbServerConnection::reply_get_regs(const vector<GdbServerRegisterValue>& file) {
-  std::unique_ptr<char[]> buf(
-      new char[file.size() * 2 * GdbServerRegisterValue::MAX_SIZE + 1]);
+  string buf;
 
   DEBUG_ASSERT(DREQ_GET_REGS == req.type);
 
-  size_t offset = 0;
   for (auto& reg : file) {
-    offset += print_reg_value(reg, &buf[offset]);
+    print_reg_value(reg, buf);
   }
-  write_packet(buf.get());
+  write_packet(buf.c_str());
 
   consume_request();
 }

@@ -145,6 +145,24 @@ public:
   const uint8_t* aarch64_za() const;
   const uint8_t* aarch64_zt() const;
   /**
+   * Read one of the registers of gdb's SVE, SME and SME2 features, where
+   * the debugger was told that the Z registers are `z_size` bytes and that
+   * the SME vector length is `sme_vl` bytes. Registers that are shorter
+   * than that in the current mode are zero-extended, registers that do not
+   * currently exist read as zero. Returns false if `regno` is not such a
+   * register.
+   */
+  bool aarch64_read_vec_register(GdbServerRegister regno, size_t z_size,
+                                 size_t sme_vl,
+                                 std::vector<uint8_t>& value) const;
+  /**
+   * Write a register read by aarch64_read_vec_register(). Returns false if
+   * `regno` is not such a register. Only Z, P and FFR are actually written,
+   * and only the parts of them that currently exist.
+   */
+  bool aarch64_write_vec_register(GdbServerRegister regno,
+                                  const uint8_t* value, size_t value_size);
+  /**
    * The contents of the NT_ARM_TLS regset: TPIDR followed by, if
    * we have it, TPIDR2. Setting it ignores anything we don't have.
    */

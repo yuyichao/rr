@@ -1683,6 +1683,7 @@ set(TESTS_WITH_PROGRAM
   abort_nonmain
   alternate_thread_diversion
   arm/arch_timer
+  arm/gdb_sve
   arm/sve_hidden
   args
   async_kill_with_syscallbuf
