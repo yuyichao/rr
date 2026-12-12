@@ -1,5 +1,6 @@
 /* -*- Mode: C++; tab-width: 8; c-basic-offset: 2; indent-tabs-mode: nil; -*- */
 
+#include "AArch64FirstFault.h"
 #include "DiversionSession.h"
 
 #include <linux/prctl.h>
@@ -229,6 +230,32 @@ DiversionSession::DiversionResult DiversionSession::diversion_step(
         result.break_status.signal = unique_ptr<siginfo_t>(new siginfo_t(t->get_siginfo()));
         result.break_status.signal->si_signo = t->stop_sig();
       } else if (t->stop_sig() == SIGSEGV) {
+        if (t->vm()->patches_ff_loads()) {
+          // See FirstFaultPatcher. The tracee has to behave the same way as
+          // during recording and replay here.
+          auto si = t->get_siginfo();
+          auto arch_si = reinterpret_cast<NativeArch::siginfo_t*>(&si);
+          uint32_t insn;
+          if (t->vm()->ff_patcher().handle_fault(
+                  t, arch_si->_sifields._sigfault.si_addr_.rptr())) {
+            result.break_status = BreakStatus();
+            continue;
+          }
+          if (t->vm()->ff_patcher().original_instruction(t, t->ip(), &insn)) {
+            Registers r = t->regs();
+            const ExtraRegisters* maybe_extra = t->extra_regs_fallible();
+            ExtraRegisters extra;
+            if (maybe_extra) {
+              extra = *maybe_extra;
+            }
+            if (aarch64_emulate_ff_load(t, insn, r, extra)) {
+              t->set_regs(r);
+              t->set_extra_regs(extra);
+              result.break_status = BreakStatus();
+              continue;
+            }
+          }
+        }
         auto special_instruction = special_instruction_at(t, t->ip());
         if (special_instruction.opcode == SpecialInstOpcode::X86_RDTSC) {
           size_t len = special_instruction_len(special_instruction.opcode);

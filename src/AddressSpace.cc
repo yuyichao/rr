@@ -881,6 +881,13 @@ KernelMapping AddressSpace::map(Task* t, remote_ptr<void> addr,
     update_syscall_ips(t);
   }
 
+  if (patches_ff_loads()) {
+    ff_patcher_.note_replaced(addr, addr + num_bytes);
+    ff_patcher_.note_change(
+        addr, addr + num_bytes,
+        ff_patcher_.is_interesting(prot, flags & MAP_SHARED));
+  }
+
   return m;
 }
 
@@ -1041,6 +1048,18 @@ void AddressSpace::protect(Task* t, remote_ptr<void> addr, size_t num_bytes,
     // are adjacent to |last_overlap|.
     coalesce_around(t, mem.find(last_overlap));
   }
+
+  if (patches_ff_loads()) {
+    // Writable shared mappings are only interesting if the same memory is
+    // also mapped executable. FirstFaultPatcher finds out, we just need to
+    // tell it when to look.
+    ff_patcher_.note_change(addr, addr + ceil_page_size(num_bytes),
+                            ff_patcher_.is_interesting(prot, true));
+  }
+}
+
+bool AddressSpace::patches_ff_loads() const {
+  return session_->aarch64_patch_ff_loads();
 }
 
 void AddressSpace::fixup_mprotect_growsdown_parameters(Task* t) {
@@ -1072,6 +1091,13 @@ void AddressSpace::remap(Task* t, remote_ptr<void> old_addr,
   Mapping mr = mapping_of(old_addr);
   DEBUG_ASSERT(!mr.monitored_shared_memory);
   KernelMapping km = mr.map.subrange(old_addr, min(mr.map.end(), old_addr + old_num_bytes));
+  // The kernel moves the protection that we may have changed along.
+  bool unknown_protection =
+      patches_ff_loads() &&
+      ff_patcher_.has_changed_protection(old_addr, old_addr + old_num_bytes);
+  if (patches_ff_loads()) {
+    ff_patcher_.note_moving(old_addr, old_addr + old_num_bytes, new_addr);
+  }
 
   unmap_internal(t, old_addr, old_num_bytes);
   if (flags & MREMAP_DONTUNMAP) {
@@ -1111,6 +1137,9 @@ void AddressSpace::remap(Task* t, remote_ptr<void> old_addr,
   map_and_coalesce(t, km.set_range(new_addr, new_end),
                    mr.recorded_map.set_range(new_addr, new_end), mr.emu_file,
                    clone_stat(mr.mapped_file_stat), nullptr, nullptr);
+  if (patches_ff_loads()) {
+    ff_patcher_.note_moved(new_addr, new_end, unknown_protection);
+  }
 
   if (MemoryRange(old_addr, old_num_bytes).contains(RR_PAGE_ADDR) ||
       MemoryRange(new_addr, new_num_bytes).contains(RR_PAGE_ADDR)) {
@@ -1386,6 +1415,9 @@ void AddressSpace::notify_written(Task* t, remote_ptr<void> addr,
                                   size_t num_bytes, uint32_t flags) {
   if (!(flags & Task::IS_BREAKPOINT_RELATED)) {
     update_watchpoint_values(addr, addr + num_bytes);
+    if (patches_ff_loads()) {
+      ff_patcher_.note_written(addr, addr + num_bytes);
+    }
   }
   session()->accumulate_bytes_written(num_bytes);
   // Don't notify remix modules of writes that are adding or removing a
@@ -1455,6 +1487,11 @@ void AddressSpace::update_syscall_ips(Task* t) {
 void AddressSpace::unmap_internal(Task* t, remote_ptr<void> addr,
                                   ssize_t num_bytes) {
   LOG(debug) << "munmap(" << addr << ", " << num_bytes << ")";
+
+  if (patches_ff_loads()) {
+    ff_patcher_.note_change(addr, addr + num_bytes, false);
+    ff_patcher_.note_replaced(addr, addr + num_bytes);
+  }
 
   if (MemoryRange(addr, num_bytes).contains(RR_DL_RUNTIME_RESOLVE_CLEAR_FIP) &&
       monkeypatch_state) {
@@ -1874,6 +1911,11 @@ void AddressSpace::verify(Task* t) const {
   if (thread_group_in_exec(t)) {
     return;
   }
+  if (ff_patcher_.must_trace_mprotect()) {
+    // FirstFaultPatcher has changed the protection of some pages behind our
+    // back, which also changes how the kernel splits and merges mappings.
+    return;
+  }
 
   LOG(debug) << "Verifying address space for task " << t->tid;
 
@@ -2020,6 +2062,7 @@ AddressSpace::AddressSpace(Session* session, const AddressSpace& o,
       monkeypatch_state(o.monkeypatch_state
                             ? new Monkeypatcher(*o.monkeypatch_state)
                             : nullptr),
+      ff_patcher_(o.ff_patcher_),
       traced_syscall_ip_(o.traced_syscall_ip_),
       privileged_traced_syscall_ip_(o.privileged_traced_syscall_ip_),
       syscallbuf_enabled_(o.syscallbuf_enabled_),

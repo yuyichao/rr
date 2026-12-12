@@ -135,6 +135,13 @@ public:
    * Pointers to the corresponding data, nullptr if not present.
    */
   const uint8_t* aarch64_sve_regs() const;
+  uint8_t* aarch64_sve_regs_mutable() {
+    return const_cast<uint8_t*>(aarch64_sve_regs());
+  }
+  /**
+   * V0-V31, i.e. the authoritative bits [127:0] of the Z registers.
+   */
+  uint8_t* aarch64_vregs_mutable() { return data_.data(); }
   const uint8_t* aarch64_za() const;
   const uint8_t* aarch64_zt() const;
   /**

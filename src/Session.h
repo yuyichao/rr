@@ -203,6 +203,12 @@ public:
   bool done_initial_exec() const { return done_initial_exec_; }
 
   /**
+   * True if we replace SVE first-fault loads in the tracees
+   * (see FirstFaultPatcher).
+   */
+  bool aarch64_patch_ff_loads() const { return aarch64_patch_ff_loads_; }
+
+  /**
    * Create and return a new address space that's constructed
    * from |t|'s actual OS address space. When spawning, |exe| is the empty
    * string; it will be replaced during the first execve(), when we first
@@ -482,6 +488,7 @@ protected:
    * consistent across record and replay.
    */
   bool done_initial_exec_;
+  bool aarch64_patch_ff_loads_ = false;
 
   /**
    * True while the execution of this session is visible to users.

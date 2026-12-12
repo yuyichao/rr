@@ -289,6 +289,9 @@ public:
   void set_clear_fip_fdp(bool value) { clear_fip_fdp_ = value; }
   bool clear_fip_fdp() const { return clear_fip_fdp_; }
   void set_chaos_mode(bool value) { chaos_mode = value; }
+  void set_aarch64_patched_ff_loads(bool value) {
+    aarch64_patched_ff_loads_ = value;
+  }
   void note_virtual_address_size(uint8_t value) {
     DEBUG_ASSERT(value < 64);
     max_virtual_address_size = std::max(max_virtual_address_size, value);
@@ -376,6 +379,7 @@ private:
   bool clear_fip_fdp_;
   bool supports_file_data_cloning_;
   bool chaos_mode;
+  bool aarch64_patched_ff_loads_ = false;
 };
 
 struct TraceUtsName {
@@ -549,6 +553,7 @@ public:
   }
   bool aarch64_pauth() const { return aarch64_pauth_; }
   bool aarch64_tpidr() const { return aarch64_tpidr_; }
+  bool aarch64_patched_ff_loads() const { return aarch64_patched_ff_loads_; }
 
   enum TraceQuirks {
     // Whether the /proc/<pid>/mem calls were explicitly recorded in this trace
@@ -597,6 +602,7 @@ private:
   bool cpu_improperly_configured_;
   bool aarch64_pauth_;
   bool aarch64_tpidr_;
+  bool aarch64_patched_ff_loads_ = false;
   int32_t node_id_;
   uint32_t syscallbuf_fds_disabled_size_;
   uint32_t syscallbuf_hdr_size_;

@@ -111,6 +111,9 @@ struct Header {
     hasPAuth @30 :Bool;
     # True if the tracee recorded TPIDR
     hasTPIDR @31 :Bool;
+    # True if SVE first-fault and non-fault loads were replaced in the
+    # tracees. The replayer has to make the same changes.
+    patchedFfLoads @34 :Bool;
   }
   # These flags guard rr behavior differences that ensure old rr traces can
   # be successfully replayed on newer replayers

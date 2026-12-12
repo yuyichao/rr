@@ -568,9 +568,15 @@ public:
   // Take `ev` by value to avoid bugs where we pass in an event in
   // `pending_events`, which could lead to dangling references when
   // flushing the syscallbuf manipulates `pending_events`.
+  enum RecordExtraRegs {
+    /* Record the extra registers if the event type always needs them */
+    DEFAULT_EXTRA_REGS,
+    RECORD_EXTRA_REGS
+  };
   void record_event(Event ev, FlushSyscallbuf flush = FLUSH_SYSCALLBUF,
                     AllowSyscallbufReset reset = ALLOW_RESET_SYSCALLBUF,
-                    const Registers* registers = nullptr);
+                    const Registers* registers = nullptr,
+                    RecordExtraRegs extra = DEFAULT_EXTRA_REGS);
 
   bool is_fatal_signal(int sig, SignalDeterministic deterministic) const;
 

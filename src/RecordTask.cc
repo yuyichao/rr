@@ -2173,7 +2173,8 @@ void RecordTask::restore_aarch64_restarted_syscall_arg1() {
 
 void RecordTask::record_event(Event ev, FlushSyscallbuf flush,
                               AllowSyscallbufReset reset,
-                              const Registers* registers) {
+                              const Registers* registers,
+                              RecordExtraRegs extra) {
   if (flush == FLUSH_SYSCALLBUF) {
     maybe_flush_syscallbuf();
   }
@@ -2222,7 +2223,7 @@ void RecordTask::record_event(Event ev, FlushSyscallbuf flush,
       restarted_registers.apply_aarch64_syscall_restart();
       registers = &restarted_registers;
     }
-    if (ev.record_extra_regs()) {
+    if (ev.record_extra_regs() || extra == RECORD_EXTRA_REGS) {
       extra_registers = extra_regs_fallible();
     }
   }

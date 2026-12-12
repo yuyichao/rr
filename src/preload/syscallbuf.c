@@ -2516,6 +2516,15 @@ static long sys_mprotect(struct syscall_info* call) {
       buffer_hdr()->mprotect_record_count >= MPROTECT_RECORD_COUNT) {
     return traced_raw_syscall(call);
   }
+#ifdef __aarch64__
+  /* rr needs to look at code before it can be executed if it could contain
+     SVE first-fault loads, and to know about all protection changes after it
+     has changed the protection of anything itself. */
+  if (globals.aarch64_trace_mprotect ||
+      ((prot & PROT_EXEC) && globals.aarch64_clear_sve_on_syscall)) {
+    return traced_raw_syscall(call);
+  }
+#endif
 
   ptr = prep_syscall();
 

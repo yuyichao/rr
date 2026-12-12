@@ -8485,6 +8485,10 @@ void rec_process_syscall(RecordTask* t) {
   t->syscall_state = nullptr;
 
   MonitoredSharedMemory::check_all(t);
+
+  if (t->session().done_initial_exec()) {
+    t->vm()->update_ff_patches(t);
+  }
 }
 
 } // namespace rr

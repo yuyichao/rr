@@ -19,6 +19,7 @@
 #include "preload/preload_interface.h"
 
 #include "EmuFs.h"
+#include "FirstFaultPatcher.h"
 #include "HasTaskSet.h"
 #include "MemoryRange.h"
 #include "Monkeypatcher.h"
@@ -756,6 +757,22 @@ public:
 
   void at_preload_init(Task* t);
 
+  FirstFaultPatcher& ff_patcher() { return ff_patcher_; }
+  /**
+   * True if we replace SVE first-fault loads in this address space.
+   */
+  bool patches_ff_loads() const;
+  /**
+   * Call this when `t` is stopped, can perform remote syscalls and the
+   * contents of all memory are up to date, after
+   * anything that may have changed the mappings.
+   */
+  void update_ff_patches(Task* t) {
+    if (patches_ff_loads()) {
+      ff_patcher_.update(t);
+    }
+  }
+
   /* The address of the syscall instruction from which traced syscalls made by
    * the syscallbuf will originate. */
   remote_code_ptr traced_syscall_ip() const { return traced_syscall_ip_; }
@@ -1307,6 +1324,7 @@ private:
   remote_ptr<void> vdso_start_addr;
   // The monkeypatcher that's handling this address space.
   std::unique_ptr<Monkeypatcher> monkeypatch_state;
+  FirstFaultPatcher ff_patcher_;
   // The watchpoints set for tasks in this VM.  Watchpoints are
   // programmed per Task, but we track them per address space on
   // behalf of debuggers that assume that model.

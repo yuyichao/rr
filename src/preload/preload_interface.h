@@ -281,8 +281,12 @@ struct preload_globals {
      with SVE. Never written during replay, this field does not exist in
      old traces. */
   unsigned char aarch64_clear_sve_on_syscall;
+  /* Nonzero if mprotect syscalls must not be buffered because rr has changed
+     the protection of some of the memory (see FirstFaultPatcher). Set by rr
+     during recording and replay. */
+  unsigned char aarch64_trace_mprotect;
   /* RESERVED */
-  unsigned char reserved[3];
+  unsigned char reserved[2];
   /**
    * Set by rr.
    * For each fd, indicate a class that is valid for all fds with the given

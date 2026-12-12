@@ -1532,6 +1532,7 @@ void TraceWriter::close(CloseStatus status, const TraceUuid* uuid) {
     auto aarch64_data = header.initAarch64();
     aarch64_data.setHasPAuth(aarch64_pauth_enabled());
     aarch64_data.setHasTPIDR(true);
+    aarch64_data.setPatchedFfLoads(aarch64_patched_ff_loads_);
   }
 
   {
@@ -1783,6 +1784,7 @@ TraceReader::TraceReader(const string& dir)
     auto aarch64_data = header.getAarch64();
     aarch64_pauth_ = aarch64_data.getHasPAuth();
     aarch64_tpidr_ = aarch64_data.getHasTPIDR();
+    aarch64_patched_ff_loads_ = aarch64_data.getPatchedFfLoads();
   }
 
   switch (header.getChaosMode()) {

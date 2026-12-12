@@ -15,6 +15,7 @@
 
 #include "preload/preload_interface.h"
 
+#include "AArch64FirstFault.h"
 #include "AutoRemoteSyscalls.h"
 #include "Flags.h"
 #include "PerfCounters.h"
@@ -196,6 +197,50 @@ static bool try_handle_trapped_instruction(RecordTask* t, siginfo_t* si) {
  * Return true if |t| was stopped because of a SIGSEGV and we want to retry
  * the instruction after emulating MAP_GROWSDOWN.
  */
+/**
+ * Return true if |t| was stopped because of a signal that we caused by
+ * replacing SVE first-fault loads (see FirstFaultPatcher) and we've dealt
+ * with it.
+ */
+static bool try_handle_ff_load_fault(RecordTask* t, siginfo_t* si) {
+  if (!t->vm()->patches_ff_loads()) {
+    return false;
+  }
+  auto arch_si = reinterpret_cast<NativeArch::siginfo_t*>(si);
+  auto addr = arch_si->_sifields._sigfault.si_addr_.rptr();
+  if (si->si_signo == SIGSEGV && t->vm()->ff_patcher().handle_fault(t, addr)) {
+    // The instruction will be restarted. We don't record anything for this.
+    // The same fault happens during replay and is handled the same way.
+    // (This can also happen in the middle of the syscallbuf code,
+    // where we couldn't record an event.)
+    t->push_event(Event::noop());
+    return true;
+  }
+  uint32_t insn;
+  if (!t->vm()->ff_patcher().original_instruction(t, t->ip(), &insn)) {
+    return false;
+  }
+  Registers r = t->regs();
+  const ExtraRegisters* maybe_extra = t->extra_regs_fallible();
+  if (!maybe_extra) {
+    return false;
+  }
+  ExtraRegisters extra = *maybe_extra;
+  if (!aarch64_emulate_ff_load(t, insn, r, extra)) {
+    LOG(debug) << "Not emulating first-fault load " << HEX(insn) << " at "
+               << t->ip();
+    return false;
+  }
+  LOG(debug) << "Emulated first-fault load " << HEX(insn) << " at " << t->ip();
+  t->set_regs(r);
+  t->set_extra_regs(extra);
+  t->record_event(Event::instruction_trap(), RecordTask::FLUSH_SYSCALLBUF,
+                  RecordTask::ALLOW_RESET_SYSCALLBUF, nullptr,
+                  RecordTask::RECORD_EXTRA_REGS);
+  t->push_event(Event::noop());
+  return true;
+}
+
 static bool try_grow_map(RecordTask* t, siginfo_t* si) {
   ASSERT(t, si->si_signo == SIGSEGV);
 
@@ -726,8 +771,10 @@ SignalHandled handle_signal(RecordTask* t, siginfo_t* si,
     // unless a ptracer intercepts the signal as we do). Therefore, if the
     // signal was generated for rr's purposes, we need to restore the signal
     // state ourselves.
-    if (sig == SIGSEGV &&
-        (try_handle_trapped_instruction(t, si) || try_grow_map(t, si))) {
+    if ((sig == SIGSEGV &&
+         (try_handle_trapped_instruction(t, si) || try_grow_map(t, si))) ||
+        ((sig == SIGSEGV || sig == SIGBUS) &&
+         try_handle_ff_load_fault(t, si))) {
       if (signal_was_blocked || t->is_sig_ignored(sig)) {
         restore_signal_state(t, sig, signal_was_blocked);
       }

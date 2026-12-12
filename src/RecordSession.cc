@@ -2816,6 +2816,9 @@ RecordSession::RecordSession(const std::string& exe_path,
 
   bound_cpu_ = choose_cpu(bind_cpu, cpu_lock);
   trace_out.set_bound_cpu(bound_cpu_);
+  aarch64_patch_ff_loads_ =
+      aarch64_vec_caps().sve && !disable_cpuid_features.aarch64_sve;
+  trace_out.set_aarch64_patched_ff_loads(aarch64_patch_ff_loads_);
   // Ensure initial affinity is initialized before binding.
   const CPUs& cpus = CPUs::get();
   if (bound_cpu_ >= 0) {

@@ -259,6 +259,7 @@ ReplaySession::ReplaySession(const std::string& dir, const Flags& flags)
   }
 
   ticks_semantics_ = trace_in.ticks_semantics();
+  aarch64_patch_ff_loads_ = trace_in.aarch64_patched_ff_loads();
   rrcall_base_ = trace_in.rrcall_base();
   syscallbuf_fds_disabled_size_ = trace_in.syscallbuf_fds_disabled_size();
   syscallbuf_hdr_size_ = trace_in.syscallbuf_hdr_size();
@@ -488,6 +489,7 @@ DiversionSession::shr_ptr ReplaySession::clone_diversion() {
 
   DiversionSession::shr_ptr session(new DiversionSession(bound_cpu_));
   session->ticks_semantics_ = ticks_semantics_;
+  session->aarch64_patch_ff_loads_ = aarch64_patch_ff_loads_;
   session->tracee_socket = tracee_socket;
   session->tracee_socket_fd_number = tracee_socket_fd_number;
   session->rrcall_base_ = rrcall_base_;
@@ -619,6 +621,27 @@ static void perform_interrupted_syscall(ReplayTask* t) {
   remote.regs().set_syscall_result(ret);
 }
 
+/**
+ * FirstFaultPatcher removes permissions from some pages and restores them
+ * when the tracee gets a SIGSEGV for using them. Nothing is recorded for
+ * those. Returns true if `t` is stopped for one of them, in which
+ * case it has been dealt with and the instruction needs to be restarted.
+ */
+static bool handle_first_fault_patcher_fault(Task* t) {
+  if (t->stop_sig() != SIGSEGV || !t->vm()->patches_ff_loads()) {
+    return false;
+  }
+  auto si = t->get_siginfo();
+  auto arch_si = reinterpret_cast<NativeArch::siginfo_t*>(&si);
+  if (!t->vm()->ff_patcher().handle_fault(
+          t, arch_si->_sifields._sigfault.si_addr_.rptr())) {
+    return false;
+  }
+  // Clear SIGSEGV status since we've handled it
+  t->set_status(WaitStatus());
+  return true;
+}
+
 bool ReplaySession::handle_unrecorded_cpuid_fault_if_enabled(
     ReplayTask* t, const StepConstraints& constraints) {
   if (has_cpuid_faulting() && t->stop_sig() == SIGSEGV &&
@@ -700,7 +723,8 @@ Completion ReplaySession::cont_syscall_boundary(
       // also possible to get stray signals here.
       return INCOMPLETE;
     case SIGSEGV:
-      if (handle_unrecorded_cpuid_fault_if_enabled(t, constraints)) {
+      if (handle_first_fault_patcher_fault(t) ||
+          handle_unrecorded_cpuid_fault_if_enabled(t, constraints)) {
         return INCOMPLETE;
       }
       break;
@@ -992,12 +1016,16 @@ Completion ReplaySession::continue_or_step(ReplayTask* t,
   ASSERT(t, !t->remix_execution_enabled());
 
   if (constraints.command == RUN_SINGLESTEP) {
-    bool ok = t->resume_execution(RESUME_SINGLESTEP, RESUME_WAIT_NO_EXIT, tick_request);
-    ASSERT(t, ok) << "Tracee died unexpectedly";
+    do {
+      bool ok = t->resume_execution(RESUME_SINGLESTEP, RESUME_WAIT_NO_EXIT, tick_request);
+      ASSERT(t, ok) << "Tracee died unexpectedly";
+    } while (handle_first_fault_patcher_fault(t));
     handle_unrecorded_cpuid_fault_if_enabled(t, constraints);
   } else if (constraints.command == RUN_SINGLESTEP_FAST_FORWARD) {
-    fast_forward_status |= fast_forward_through_instruction(
-        t, RESUME_SINGLESTEP, constraints.stop_before_states);
+    do {
+      fast_forward_status |= fast_forward_through_instruction(
+          t, RESUME_SINGLESTEP, constraints.stop_before_states);
+    } while (handle_first_fault_patcher_fault(t));
     handle_unrecorded_cpuid_fault_if_enabled(t, constraints);
   } else {
     bool ok = t->resume_execution(resume_how, RESUME_WAIT_NO_EXIT, tick_request);
@@ -1030,7 +1058,8 @@ Completion ReplaySession::continue_or_step(ReplayTask* t,
         t->apply_syscall_entry_regs();
         return INCOMPLETE;
       }
-    } else if (handle_unrecorded_cpuid_fault_if_enabled(t, constraints)) {
+    } else if (handle_first_fault_patcher_fault(t) ||
+               handle_unrecorded_cpuid_fault_if_enabled(t, constraints)) {
       return INCOMPLETE;
     }
   }
@@ -1654,7 +1683,9 @@ Completion ReplaySession::emulate_deterministic_signal(
         }
       }
     }
-    ASSERT(t, t->stop_sig() == sig)
+    ASSERT(t, t->stop_sig() == sig ||
+                  (EV_INSTRUCTION_TRAP == ev.type() &&
+                   t->stop_sig() == SIGBUS && t->vm()->patches_ff_loads()))
         << "Replay got unrecorded signal " << signal_name(t->stop_sig())
         << " (expecting " << signal_name(sig) << ")"
         << "\n" << t->get_siginfo();
@@ -1663,6 +1694,10 @@ Completion ReplaySession::emulate_deterministic_signal(
 
   if (EV_INSTRUCTION_TRAP == ev.type()) {
     t->set_regs(trace_frame.regs());
+    if (trace_frame.extra_regs().format() != ExtraRegisters::NONE) {
+      // An emulated instruction that changed other registers.
+      t->set_extra_regs(trace_frame.extra_regs());
+    }
   } else {
     t->validate_regs();
   }
@@ -2595,6 +2630,11 @@ ReplayResult ReplaySession::replay_step(const StepConstraints& constraints) {
 
   if (t) {
     const Event& ev = trace_frame.event();
+    if (done_initial_exec() && ev.is_syscall_event() &&
+        ev.Syscall().state == EXITING_SYSCALL) {
+      // This is the same point as in rec_process_syscall().
+      t->vm()->update_ff_patches(t);
+    }
     if (done_initial_exec() && ev.is_syscall_event() &&
         rr::Flags::get().check_cached_mmaps) {
       t->vm()->verify(t);

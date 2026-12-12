@@ -95,6 +95,7 @@ Session::Session(const Session& other)
       syscall_seccomp_ordering_(other.syscall_seccomp_ordering_),
       ticks_semantics_(other.ticks_semantics_),
       done_initial_exec_(other.done_initial_exec_),
+      aarch64_patch_ff_loads_(other.aarch64_patch_ff_loads_),
       visible_execution_(other.visible_execution_),
       intel_pt_(other.intel_pt_),
       is_dead(other.is_dead) {}

@@ -656,6 +656,8 @@ set(RR_SOURCES
   src/MagicSaveDataMonitor.cc
   src/MmappedFileMonitor.cc
   src/MonitoredSharedMemory.cc
+  src/AArch64FirstFault.cc
+  src/FirstFaultPatcher.cc
   src/Monkeypatcher.cc
   src/MvCommand.cc
   src/PackCommand.cc
@@ -1601,6 +1603,8 @@ set(BASIC_TESTS
   arm/tagged_addr_syscalls
   arm/sme_regs
   arm/sme_syscall
+  arm/sve_ff
+  arm/sve_ff_jit
   arm/sve_regs
   arm/sve_syscall
   arm/sve_vl
