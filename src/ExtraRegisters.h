@@ -62,8 +62,92 @@ public:
    * The first sizeof(ARM64Arch::user_fpregs_struct) bytes (or less) are
    * a ARM64Arch::user_fpregs_struct.
    * The next 8 bytes after that (if present) are TPIDR.
+   *
+   * On hardware that supports SVE or SME this is followed by
+   * (see the AARCH64_*_OFFSET constants below)
+   * -- 8 bytes for TPIDR2 (zero if the hardware does not have it)
+   * -- an AArch64VecHeader
+   * -- if AARCH64_VEC_SVE_REGS is set, Z0-Z31, P0-P15 and FFR in this order
+   *    without any padding. The size of each Z register is the SVE vector
+   *    length or, if AARCH64_VEC_SM is set, the SME (streaming) vector length.
+   *    The size of the others is 1/8 of that.
+   *    Bits [127:0] of the Z registers here are ignored.
+   *    The values in user_fpregs_struct are used instead.
+   *    If AARCH64_VEC_SVE_REGS is not set the task only has FPSIMD state,
+   *    i.e. the registers are zero other than bits [127:0] of the Z registers.
+   * -- if AARCH64_VEC_ZA is set, the ZA register (sme_vl * sme_vl bytes).
+   * -- if AARCH64_VEC_ZT is set, the ZT0 register (64 bytes).
    */
   AARCH64_FPR };
+
+  struct AArch64VecHeader {
+    // SVE vector length in bytes. 0 if SVE is not supported.
+    uint16_t sve_vl;
+    // SME vector length in bytes. 0 if SME is not supported.
+    uint16_t sme_vl;
+    // AARCH64_VEC_* flags
+    uint32_t flags;
+  };
+  enum {
+    // The Z, P and FFR registers are present.
+    AARCH64_VEC_SVE_REGS = 1 << 0,
+    // PSTATE.SM is set (streaming mode). Implies AARCH64_VEC_SVE_REGS.
+    AARCH64_VEC_SM = 1 << 1,
+    // PSTATE.ZA is set and the ZA register is present.
+    AARCH64_VEC_ZA = 1 << 2,
+    // The ZT0 register is present. Implies AARCH64_VEC_ZA.
+    AARCH64_VEC_ZT = 1 << 3,
+    // PR_SVE_VL_INHERIT is set
+    AARCH64_VEC_SVE_VL_INHERIT = 1 << 4,
+    // PR_SME_VL_INHERIT is set
+    AARCH64_VEC_SME_VL_INHERIT = 1 << 5,
+  };
+  static const size_t AARCH64_TPIDR_OFFSET =
+      sizeof(ARM64Arch::user_fpregs_struct);
+  static const size_t AARCH64_TPIDR2_OFFSET = AARCH64_TPIDR_OFFSET + 8;
+  static const size_t AARCH64_VEC_HEADER_OFFSET = AARCH64_TPIDR2_OFFSET + 8;
+  static const size_t AARCH64_VEC_DATA_OFFSET =
+      AARCH64_VEC_HEADER_OFFSET + sizeof(AArch64VecHeader);
+  static const size_t AARCH64_ZT_SIZE = 64;
+
+  /**
+   * The size of the Z, P and FFR registers together for vector length `vl`.
+   */
+  static size_t aarch64_sve_regs_size(size_t vl) { return 32 * vl + 17 * (vl / 8); }
+  /**
+   * The size of the data following the AArch64VecHeader `header`.
+   */
+  static size_t aarch64_vec_data_size(const AArch64VecHeader& header);
+
+  bool aarch64_has_vec_header() const {
+    return format_ == AARCH64_FPR && data_.size() >= AARCH64_VEC_DATA_OFFSET;
+  }
+  /**
+   * Returns an all zero header if we do not have one.
+   */
+  AArch64VecHeader aarch64_vec_header() const;
+  /**
+   * The length of the Z registers in the current mode.
+   * Returns 0 if AARCH64_VEC_SVE_REGS is not set.
+   */
+  size_t aarch64_sve_regs_vl() const;
+  /**
+   * Pointers to the corresponding data, nullptr if not present.
+   */
+  const uint8_t* aarch64_sve_regs() const;
+  const uint8_t* aarch64_za() const;
+  const uint8_t* aarch64_zt() const;
+  /**
+   * The contents of the NT_ARM_TLS regset: TPIDR followed by, if
+   * we have it, TPIDR2. Setting it ignores anything we don't have.
+   */
+  std::vector<uint8_t> aarch64_tls_regset() const;
+  void aarch64_set_tls_regset(const uint8_t* data, size_t size);
+  /**
+   * Change the state to what the kernel leaves it in after a syscall.
+   * Returns true if the state changed.
+   */
+  bool aarch64_apply_syscall_effects();
 
   // Set values from raw data, with the given XSAVE layout. Returns false
   // if this could not be done.

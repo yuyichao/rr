@@ -14,6 +14,8 @@ using namespace std;
 
 namespace rr {
 
+static string bytes_to_string(const uint8_t* data, size_t size);
+
 // This is the byte offset at which the ST0-7 register data begins
 // with an xsave (or fxsave) block.
 static const int st_regs_offset = 32;
@@ -252,6 +254,108 @@ static uint64_t* xsave_features(vector<uint8_t>& data) {
   return data.size() < xsave_header_offset + xsave_header_size
              ? nullptr
              : reinterpret_cast<uint64_t*>(data.data() + xsave_header_offset);
+}
+
+size_t ExtraRegisters::aarch64_vec_data_size(const AArch64VecHeader& header) {
+  size_t size = 0;
+  if (header.flags & AARCH64_VEC_SVE_REGS) {
+    size += aarch64_sve_regs_size(
+        (header.flags & AARCH64_VEC_SM) ? header.sme_vl : header.sve_vl);
+  }
+  if (header.flags & AARCH64_VEC_ZA) {
+    size += size_t(header.sme_vl) * header.sme_vl;
+  }
+  if (header.flags & AARCH64_VEC_ZT) {
+    size += AARCH64_ZT_SIZE;
+  }
+  return size;
+}
+
+ExtraRegisters::AArch64VecHeader ExtraRegisters::aarch64_vec_header() const {
+  AArch64VecHeader header;
+  memset(&header, 0, sizeof(header));
+  if (aarch64_has_vec_header()) {
+    memcpy(&header, data_.data() + AARCH64_VEC_HEADER_OFFSET, sizeof(header));
+  }
+  return header;
+}
+
+size_t ExtraRegisters::aarch64_sve_regs_vl() const {
+  auto header = aarch64_vec_header();
+  if (!(header.flags & AARCH64_VEC_SVE_REGS)) {
+    return 0;
+  }
+  return (header.flags & AARCH64_VEC_SM) ? header.sme_vl : header.sve_vl;
+}
+
+const uint8_t* ExtraRegisters::aarch64_sve_regs() const {
+  if (!aarch64_sve_regs_vl()) {
+    return nullptr;
+  }
+  return data_.data() + AARCH64_VEC_DATA_OFFSET;
+}
+
+const uint8_t* ExtraRegisters::aarch64_za() const {
+  auto header = aarch64_vec_header();
+  if (!(header.flags & AARCH64_VEC_ZA)) {
+    return nullptr;
+  }
+  return data_.data() + AARCH64_VEC_DATA_OFFSET +
+         aarch64_sve_regs_size(aarch64_sve_regs_vl());
+}
+
+const uint8_t* ExtraRegisters::aarch64_zt() const {
+  auto header = aarch64_vec_header();
+  if (!(header.flags & AARCH64_VEC_ZT)) {
+    return nullptr;
+  }
+  return aarch64_za() + size_t(header.sme_vl) * header.sme_vl;
+}
+
+std::vector<uint8_t> ExtraRegisters::aarch64_tls_regset() const {
+  // TPIDR followed by TPIDR2, if we have them.
+  size_t end = min(data_.size(), AARCH64_VEC_HEADER_OFFSET);
+  if (end <= AARCH64_TPIDR_OFFSET) {
+    return std::vector<uint8_t>();
+  }
+  return std::vector<uint8_t>(data_.begin() + AARCH64_TPIDR_OFFSET,
+                              data_.begin() + end);
+}
+
+void ExtraRegisters::aarch64_set_tls_regset(const uint8_t* data, size_t size) {
+  size_t end = min(data_.size(), AARCH64_VEC_HEADER_OFFSET);
+  if (end <= AARCH64_TPIDR_OFFSET) {
+    return;
+  }
+  memcpy(data_.data() + AARCH64_TPIDR_OFFSET, data,
+         min(size, end - AARCH64_TPIDR_OFFSET));
+}
+
+// The value of FPSR after PSTATE.SM changes
+static const uint32_t AARCH64_FPSR_AFTER_SM_CHANGE = 0x0800009f;
+
+bool ExtraRegisters::aarch64_apply_syscall_effects() {
+  auto header = aarch64_vec_header();
+  if (!(header.flags & AARCH64_VEC_SVE_REGS)) {
+    return false;
+  }
+  // The kernel exits streaming mode and discards all the SVE state
+  // that is not shared with FPSIMD. ZA and ZT0 are preserved.
+  size_t regs_size = aarch64_sve_regs_size(aarch64_sve_regs_vl());
+  data_.erase(data_.begin() + AARCH64_VEC_DATA_OFFSET,
+              data_.begin() + AARCH64_VEC_DATA_OFFSET + regs_size);
+  if (header.flags & AARCH64_VEC_SM) {
+    // Leaving streaming mode clears all of the Z registers,
+    // including the low bits.
+    ARM64Arch::user_fpsimd_state fpsimd;
+    memcpy(&fpsimd, data_.data(), sizeof(fpsimd));
+    memset(fpsimd.vregs, 0, sizeof(fpsimd.vregs));
+    fpsimd.fpsr = AARCH64_FPSR_AFTER_SM_CHANGE;
+    memcpy(data_.data(), &fpsimd, sizeof(fpsimd));
+  }
+  header.flags &= ~(AARCH64_VEC_SVE_REGS | AARCH64_VEC_SM);
+  memcpy(data_.data() + AARCH64_VEC_HEADER_OFFSET, &header, sizeof(header));
+  return true;
 }
 
 size_t ExtraRegisters::read_register(uint8_t* buf, GdbServerRegister regno,
@@ -575,6 +679,24 @@ void ExtraRegisters::print_register_file_compact(FILE* f) const {
       print_reg(*this, DREG_FPSR, GdbServerRegister(0), GdbServerRegister(0), "fpsr", f);
       fputc(' ', f);
       print_reg(*this, DREG_FPCR, GdbServerRegister(0), GdbServerRegister(0), "fpcr", f);
+      if (aarch64_has_vec_header()) {
+        auto header = aarch64_vec_header();
+        fprintf(f, " sve_vl:%d sme_vl:%d vec_flags:0x%x", header.sve_vl,
+                header.sme_vl, header.flags);
+        if (size_t vl = aarch64_sve_regs_vl()) {
+          const uint8_t* regs = aarch64_sve_regs();
+          for (int i = 0; i < 32; ++i) {
+            fprintf(f, " z%d:%s", i,
+                    bytes_to_string(regs + i * vl, vl).c_str());
+          }
+          for (int i = 0; i < 16; ++i) {
+            fprintf(f, " p%d:%s", i,
+                    bytes_to_string(regs + 32 * vl + i * (vl / 8), vl / 8).c_str());
+          }
+          fprintf(f, " ffr:%s",
+                  bytes_to_string(regs + 32 * vl + 2 * vl, vl / 8).c_str());
+        }
+      }
       break;
     default:
       DEBUG_ASSERT(0 && "Unknown arch");
@@ -644,8 +766,21 @@ bool ExtraRegisters::set_to_raw_data(SupportedArch a, Format format,
     return true;
   }
   if (format == AARCH64_FPR) {
-    if (data_size != sizeof(ARM64Arch::user_fpregs_struct) &&
-        data_size != sizeof(ARM64Arch::user_fpregs_struct) + 8) {
+    if (data_size >= AARCH64_VEC_DATA_OFFSET) {
+      AArch64VecHeader header;
+      memcpy(&header, data + AARCH64_VEC_HEADER_OFFSET, sizeof(header));
+      if (((header.flags & AARCH64_VEC_SM) &&
+           !(header.flags & AARCH64_VEC_SVE_REGS)) ||
+          ((header.flags & AARCH64_VEC_ZT) &&
+           !(header.flags & AARCH64_VEC_ZA)) ||
+          header.sve_vl % 16 || header.sme_vl % 16 ||
+          data_size !=
+              AARCH64_VEC_DATA_OFFSET + aarch64_vec_data_size(header)) {
+        LOG(error) << "Invalid ARM64 ExtraRegisters vector state";
+        return false;
+      }
+    } else if (data_size != sizeof(ARM64Arch::user_fpregs_struct) &&
+               data_size != sizeof(ARM64Arch::user_fpregs_struct) + 8) {
       LOG(error) << "Invalid ARM64 ExtraRegisters data length: " << data_size;
       return false;
     }
@@ -838,6 +973,13 @@ void ExtraRegisters::set_user_fpregs_struct(Task* t, SupportedArch arch,
       ASSERT(t, size >= sizeof(ARM64Arch::user_fpregs_struct));
       ASSERT(t, data_.size() >= sizeof(ARM64Arch::user_fpregs_struct));
       memcpy(data_.data(), data, sizeof(ARM64Arch::user_fpregs_struct));
+      if (size_t vl = aarch64_sve_regs_vl()) {
+        // Like the kernel, zero the rest of the Z registers.
+        uint8_t* z = data_.data() + AARCH64_VEC_DATA_OFFSET;
+        for (int i = 0; i < 32; ++i) {
+          memset(z + i * vl + 16, 0, vl - 16);
+        }
+      }
       return;
     default:
       DEBUG_ASSERT(0 && "Unknown arch");
@@ -869,6 +1011,16 @@ static void set_word(SupportedArch arch, vector<uint8_t>& v, GdbServerRegister r
 }
 
 void ExtraRegisters::reset() {
+  if (aarch64_has_vec_header()) {
+    // Keep the vector lengths. They are not registers and exec
+    // has already set them to what they should be.
+    auto header = aarch64_vec_header();
+    header.flags &= AARCH64_VEC_SVE_VL_INHERIT | AARCH64_VEC_SME_VL_INHERIT;
+    data_.resize(AARCH64_VEC_DATA_OFFSET);
+    memset(data_.data(), 0, data_.size());
+    memcpy(data_.data() + AARCH64_VEC_HEADER_OFFSET, &header, sizeof(header));
+    return;
+  }
   memset(data_.data(), 0, data_.size());
   if (is_x86ish(arch())) {
     DEBUG_ASSERT(format_ == XSAVE);
@@ -946,6 +1098,111 @@ static void compare_regs(const ExtraRegisters& reg1,
   }
 }
 
+static string bytes_to_string(const uint8_t* data, size_t size) {
+  // Print as a little endian number, skipping high zeros.
+  while (size > 1 && !data[size - 1]) {
+    --size;
+  }
+  string s = "0x";
+  char buf[3];
+  for (size_t i = size; i > 0; --i) {
+    sprintf(buf, "%02x", data[i - 1]);
+    s += buf;
+  }
+  return s;
+}
+
+static void add_mismatch(Registers::Comparison& result, const string& name,
+                         const string& v1, const string& v2) {
+  ++result.mismatch_count;
+  if (result.store_mismatches) {
+    result.mismatches.push_back({name, v1, v2});
+  }
+}
+
+static void compare_bytes(Registers::Comparison& result, const string& name,
+                          const uint8_t* d1, const uint8_t* d2, size_t size) {
+  if (size && memcmp(d1, d2, size)) {
+    add_mismatch(result, name, bytes_to_string(d1, size),
+                 bytes_to_string(d2, size));
+  }
+}
+
+static void compare_aarch64_vec_state(const ExtraRegisters& reg1,
+                                      const ExtraRegisters& reg2,
+                                      Registers::Comparison& result) {
+  if (!reg1.aarch64_has_vec_header() || !reg2.aarch64_has_vec_header()) {
+    // e.g. traces recorded by versions of rr that didn't know about
+    // SVE and SME.
+    return;
+  }
+  auto h1 = reg1.aarch64_vec_header();
+  auto h2 = reg2.aarch64_vec_header();
+  if (h1.sve_vl != h2.sve_vl) {
+    add_mismatch(result, "sve_vl", to_string(h1.sve_vl), to_string(h2.sve_vl));
+  }
+  if (h1.sme_vl != h2.sme_vl) {
+    add_mismatch(result, "sme_vl", to_string(h1.sme_vl), to_string(h2.sme_vl));
+  }
+  const uint32_t svcr_flags =
+      ExtraRegisters::AARCH64_VEC_SM | ExtraRegisters::AARCH64_VEC_ZA;
+  if ((h1.flags & svcr_flags) != (h2.flags & svcr_flags)) {
+    auto svcr = [&](uint32_t flags) {
+      return string((flags & ExtraRegisters::AARCH64_VEC_SM) ? "SM" : "") +
+             ((flags & ExtraRegisters::AARCH64_VEC_ZA) ? "ZA" : "");
+    };
+    add_mismatch(result, "svcr", svcr(h1.flags), svcr(h2.flags));
+  }
+
+  // If only one side has the SVE registers the other one has
+  // FPSIMD only state which means that the registers are zero
+  // other than the bits shared with the V registers.
+  size_t vl1 = reg1.aarch64_sve_regs_vl();
+  size_t vl2 = reg2.aarch64_sve_regs_vl();
+  size_t vl = max(vl1, vl2);
+  if (vl && (!vl1 || !vl2 || vl1 == vl2)) {
+    vector<uint8_t> zero;
+    const uint8_t* r1 = reg1.aarch64_sve_regs();
+    const uint8_t* r2 = reg2.aarch64_sve_regs();
+    if (!r1 || !r2) {
+      zero.resize(ExtraRegisters::aarch64_sve_regs_size(vl));
+      if (!r1) {
+        r1 = zero.data();
+      }
+      if (!r2) {
+        r2 = zero.data();
+      }
+    }
+    for (int i = 0; i < 32; ++i) {
+      // Bits [127:0] were compared as the V registers above.
+      compare_bytes(result, "z" + to_string(i) + "[high]", r1 + i * vl + 16,
+                    r2 + i * vl + 16, vl - 16);
+    }
+    size_t pl = vl / 8;
+    for (int i = 0; i < 16; ++i) {
+      compare_bytes(result, "p" + to_string(i), r1 + 32 * vl + i * pl,
+                    r2 + 32 * vl + i * pl, pl);
+    }
+    compare_bytes(result, "ffr", r1 + 32 * vl + 16 * pl,
+                  r2 + 32 * vl + 16 * pl, pl);
+  }
+  if (h1.sme_vl == h2.sme_vl) {
+    const uint8_t* za1 = reg1.aarch64_za();
+    const uint8_t* za2 = reg2.aarch64_za();
+    if (za1 && za2) {
+      compare_bytes(result, "za", za1, za2, size_t(h1.sme_vl) * h1.sme_vl);
+    }
+    // ZT0 is zero if the hardware has it and the trace doesn't.
+    const uint8_t* zt1 = reg1.aarch64_zt();
+    const uint8_t* zt2 = reg2.aarch64_zt();
+    if (za1 && za2 && (zt1 || zt2)) {
+      static const uint8_t zero_zt[ExtraRegisters::AARCH64_ZT_SIZE] = {0};
+      compare_bytes(result, "zt0", zt1 ? zt1 : zero_zt, zt2 ? zt2 : zero_zt,
+                    ExtraRegisters::AARCH64_ZT_SIZE);
+    }
+  }
+}
+
 void ExtraRegisters::compare_internal(const ExtraRegisters& reg2,
   Registers::Comparison& result) const {
   const GdbServerRegister NOT_PRESENT = GdbServerRegister(0);
@@ -988,6 +1245,7 @@ void ExtraRegisters::compare_internal(const ExtraRegisters& reg2,
     case aarch64:
       DEBUG_ASSERT(format_ == AARCH64_FPR);
       compare_regs(*this, reg2, DREG_V0, NOT_PRESENT, NOT_PRESENT, 32, "v", result);
+      compare_aarch64_vec_state(*this, reg2, result);
       break;
     default:
       DEBUG_ASSERT(0 && "Unknown arch");

@@ -25,6 +25,7 @@ struct DisableCPUIDFeatures {
     , extended_features_ecx(0)
     , extended_features_edx(0)
     , xsave_features_eax(0)
+    , aarch64_sve(false)
   {}
   bool any_features_disabled() const {
     return features_ecx || features_edx || extended_features_ebx
@@ -44,6 +45,10 @@ struct DisableCPUIDFeatures {
   uint32_t extended_features_edx;
   /* in: EAX=0x0D ECX=1 */
   uint32_t xsave_features_eax;
+  /* AArch64 does not have anything like CPUID faulting. This hides
+   * SVE and SME from the tracee by changing the AT_HWCAP* values instead.
+   * (This is not part of `any_features_disabled` for this reason.) */
+  bool aarch64_sve;
 };
 
 struct TraceUuid {

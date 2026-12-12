@@ -1597,7 +1597,8 @@ set(BASIC_TESTS
   syslog
   arm/tagged_addr_ctrl
   arm/tagged_addr_syscalls
-  arm/sve_hidden
+  arm/sme_regs
+  arm/sve_regs
   arm/sve_vl
   tgkill
   thread_yield
@@ -1674,6 +1675,7 @@ set(TESTS_WITH_PROGRAM
   abort_nonmain
   alternate_thread_diversion
   arm/arch_timer
+  arm/sve_hidden
   args
   async_kill_with_syscallbuf
   async_kill_with_syscallbuf2

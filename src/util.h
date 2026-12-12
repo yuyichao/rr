@@ -85,6 +85,17 @@ std::string read_ld_path(Task* t, remote_ptr<void> interpreter_base);
 std::vector<std::string> read_env(Task* t);
 
 void patch_auxv_vdso(RecordTask* t, uintptr_t search, uintptr_t new_entry);
+
+struct AArch64VecCaps {
+  bool sve;
+  bool sme;
+  bool sme2;
+};
+/**
+ * The SVE and SME features of the hardware and kernel we're running on.
+ * Everything is false if this is not AArch64.
+ */
+const AArch64VecCaps& aarch64_vec_caps();
 /**
  * Clear `bits` in the value of the auxv entry of type `search`, if present.
  */

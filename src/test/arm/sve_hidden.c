@@ -17,8 +17,8 @@
 #define RR_HWCAP2_SVE2 (1UL << 1)
 #define RR_HWCAP2_SME (1UL << 23)
 
-/* rr hides SVE and SME from the tracee, and HWCAP_CPUID along with them
-   since the ID registers would still show these extensions. */
+/* `rr record --disable-sve` hides SVE and SME from the tracee, and HWCAP_CPUID
+   along with them since the ID registers would still show these extensions. */
 int main(void) {
   unsigned long hwcap = getauxval(AT_HWCAP);
   unsigned long hwcap2 = getauxval(AT_HWCAP2);

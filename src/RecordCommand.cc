@@ -36,6 +36,11 @@ RecordCommand RecordCommand::singleton(
     "                             task to run before interrupting it\n"
     "  --disable-avx-512          Masks out the CPUID bits for AVX512\n"
     "                             This can improve trace portability\n"
+    "  --disable-sve              (AArch64) Hide SVE and SME from the tracee\n"
+    "                             by masking out their AT_HWCAP* bits (and\n"
+    "                             HWCAP_CPUID so that the tracee does not\n"
+    "                             look at the ID registers instead).\n"
+    "                             This can improve trace portability\n"
     "  --disable-cpuid-features <CCC>[,<DDD>]\n"
     "                             Mask out CPUID EAX=1 feature bits\n"
     "                             <CCC>: Bitmask of bits to clear from ECX\n"
@@ -300,6 +305,7 @@ static bool parse_record_arg(vector<string>& args, RecordFlags& flags) {
     { 14, "stap-sdt", NO_PARAMETER },
     { 15, "unmap-vdso", NO_PARAMETER },
     { 16, "disable-avx-512", NO_PARAMETER },
+    { 24, "disable-sve", NO_PARAMETER },
     { 17, "asan", NO_PARAMETER },
     { 18, "tsan", NO_PARAMETER },
     { 19, "intel-pt", NO_PARAMETER },
@@ -520,6 +526,9 @@ static bool parse_record_arg(vector<string>& args, RecordFlags& flags) {
       flags.disable_cpuid_features.extended_features_ebx |= 0xdc230000;
       flags.disable_cpuid_features.extended_features_ecx |= 0x00002c42;
       flags.disable_cpuid_features.extended_features_edx |= 0x0000000c;
+      break;
+    case 24:
+      flags.disable_cpuid_features.aarch64_sve = true;
       break;
     case 17:
       flags.asan = true;

@@ -638,6 +638,15 @@ public:
   /** Set the tracee's extra registers to |regs|. */
   void set_extra_regs(const ExtraRegisters& regs);
 
+  /**
+   * Read or write the AArch64 SVE/SME regset `which` (NT_ARM_SVE, NT_ARM_SSVE,
+   * NT_ARM_ZA or NT_ARM_ZT) in the kernel's format. For reads, the size of
+   * `data` is the maximum size to read and is updated to what was read.
+   * Returns false and sets errno on failure.
+   */
+  bool get_aarch64_raw_vec_regset(int which, std::vector<uint8_t>& data);
+  bool set_aarch64_raw_vec_regset(int which, const std::vector<uint8_t>& data);
+
   /** Adjust IP for rseq abort if necessary and return true if an abort is required.
    * Sets *rseq_cs_invalid if it was invalid */
   bool should_apply_rseq_abort(EventType event_type, remote_code_ptr* new_ip,
@@ -1411,6 +1420,14 @@ protected:
   // flushed back to the task yet. Some architectures (e.g. AArch64) require a
   // separate ptrace call for this.
   bool orig_syscallno_dirty;
+#if defined(__aarch64__)
+  bool get_aarch64_vec_regset(int which, std::vector<uint8_t>& buf,
+                              size_t min_size);
+  bool read_aarch64_extra_regs();
+  bool set_aarch64_regset(int which, const void* data, size_t size,
+                          const char* what);
+  bool write_aarch64_extra_regs();
+#endif
   // When |extra_registers_known|, we have saved our extra registers.
   ExtraRegisters extra_registers;
   bool extra_registers_known;

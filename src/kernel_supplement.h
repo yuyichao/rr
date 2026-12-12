@@ -140,6 +140,35 @@ enum _ptrace_get_syscall_info_op {
 #define NT_ARM_SYSTEM_CALL 0x404
 #endif
 
+#ifndef NT_ARM_SVE
+#define NT_ARM_SVE 0x405
+#endif
+#ifndef NT_ARM_SSVE
+#define NT_ARM_SSVE 0x40b
+#endif
+#ifndef NT_ARM_ZA
+#define NT_ARM_ZA 0x40c
+#endif
+#ifndef NT_ARM_ZT
+#define NT_ARM_ZT 0x40d
+#endif
+
+// The header of the NT_ARM_SVE, NT_ARM_SSVE (struct user_sve_header)
+// and NT_ARM_ZA (struct user_za_header) regsets.
+struct rr_aarch64_vec_regset_header {
+  uint32_t size;
+  uint32_t max_size;
+  uint16_t vl;
+  uint16_t max_vl;
+  uint16_t flags;
+  uint16_t reserved;
+};
+#define RR_SVE_PT_REGS_MASK 1
+#define RR_SVE_PT_REGS_FPSIMD 0
+#define RR_SVE_PT_REGS_SVE 1
+// Also ZA_PT_VL_INHERIT
+#define RR_SVE_PT_VL_INHERIT 2
+
 #ifndef NT_ARM_PACA_KEYS
 #define NT_ARM_PACA_KEYS 0x407
 #endif
@@ -564,6 +593,9 @@ enum {
 // available from the system headers when building on AArch64 and
 // new ones are added all the time.
 #define RR_AARCH64_HWCAP_CPUID (1ULL << 11)
+#define RR_AARCH64_HWCAP_SVE (1ULL << 22)
+#define RR_AARCH64_HWCAP2_SME (1ULL << 23)
+#define RR_AARCH64_HWCAP2_SME2 (1ULL << 37)
 // SVE: HWCAP_SVE, HWCAP_SVE_F16MM, HWCAP_SVE_ELTPERM, HWCAP_SVE_AES2,
 // HWCAP_SVE_BFSCALE, HWCAP_SVE2P2
 #define RR_AARCH64_HWCAP_SVE_MASK ((1ULL << 22) | (0x1fULL << 37))

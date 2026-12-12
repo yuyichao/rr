@@ -915,8 +915,21 @@ void Task::on_syscall_exit_arch(int syscallno, const Registers& regs) {
               auto set = ptrace_get_regs_set<Arch>(this, regs, sizeof(uint64_t));
               if (auto r_ptr = tracee->extra_regs_fallible()) {
                 ExtraRegisters r = *r_ptr;
-                r.write_register(DREG_TPIDR, set.data(), set.size());
+                r.aarch64_set_tls_regset(set.data(), set.size());
                 tracee->set_extra_regs(r);
+              }
+              break;
+            }
+            case NT_ARM_SVE:
+            case NT_ARM_SSVE:
+            case NT_ARM_ZA:
+            case NT_ARM_ZT: {
+              // These have complicated effects (e.g. changing vector lengths
+              // and modes) so let the kernel do it.
+              auto set = ptrace_get_regs_set<Arch>(this, regs, 0);
+              if (!tracee->set_aarch64_raw_vec_regset((int)regs.arg3(), set)) {
+                LOG(warn) << "Failed to set regset " << HEX((int)regs.arg3())
+                          << " for " << tracee->tid << ": errno " << errno;
               }
               break;
             }
@@ -1320,19 +1333,7 @@ const ExtraRegisters* Task::extra_regs_fallible() {
 #elif defined(__aarch64__)
     LOG(debug) << "  (refreshing extra-register cache using FPR)";
 
-    extra_registers.format_ = ExtraRegisters::AARCH64_FPR;
-    extra_registers.data_.resize(sizeof(ARM64Arch::user_fpregs_struct)
-        + sizeof(uint64_t));
-    struct iovec vec = { extra_registers.data_.data(),
-                         sizeof(ARM64Arch::user_fpregs_struct) };
-    if (fallible_ptrace(PTRACE_GETREGSET, NT_PRFPREG, &vec)) {
-      return nullptr;
-    }
-    memset(extra_registers.data_.data() + vec.iov_len, 0,
-        extra_registers.data_.size() - vec.iov_len);
-    vec = { extra_registers.data_.data() + sizeof(ARM64Arch::user_fpregs_struct),
-            sizeof(uint64_t) };
-    if (fallible_ptrace(PTRACE_GETREGSET, NT_ARM_TLS, &vec)) {
+    if (!read_aarch64_extra_regs()) {
       return nullptr;
     }
 #else
@@ -1930,6 +1931,397 @@ bool Task::flush_regs() {
   return !registers_dirty;
 }
 
+bool Task::get_aarch64_raw_vec_regset(int which, std::vector<uint8_t>& data) {
+  struct iovec vec = { data.data(), data.size() };
+  errno = 0;
+  if (fallible_ptrace(PTRACE_GETREGSET, which, &vec)) {
+    return false;
+  }
+  data.resize(vec.iov_len);
+  return true;
+}
+
+bool Task::set_aarch64_raw_vec_regset(int which,
+                                      const std::vector<uint8_t>& data) {
+  struct iovec vec = { const_cast<uint8_t*>(data.data()), data.size() };
+  // Whatever happens, what we know about the registers is out of date.
+  extra_registers_known = false;
+  errno = 0;
+  return !fallible_ptrace(PTRACE_SETREGSET, which, &vec);
+}
+
+#if defined(__aarch64__)
+// The offset of the registers from the start of the SVE regsets.
+static const size_t SVE_PT_REGS_OFFSET = sizeof(rr_aarch64_vec_regset_header);
+
+static size_t sve_pt_fpsr_offset(size_t vl) {
+  return (SVE_PT_REGS_OFFSET + ExtraRegisters::aarch64_sve_regs_size(vl) + 15) /
+         16 * 16;
+}
+
+static size_t sve_pt_sve_size(size_t vl) {
+  return (sve_pt_fpsr_offset(vl) + 2 * sizeof(uint32_t) + 15) / 16 * 16;
+}
+
+bool Task::get_aarch64_vec_regset(int which, std::vector<uint8_t>& buf,
+                                  size_t min_size) {
+  // Only ask for as much as the kernel has for us. For most regsets it
+  // allocates (and clears) a buffer for everything we ask for
+  // and there's typically nothing other than the header.
+  rr_aarch64_vec_regset_header header;
+  buf.resize(sizeof(header));
+  struct iovec vec = { buf.data(), buf.size() };
+  if (fallible_ptrace(PTRACE_GETREGSET, which, &vec)) {
+    return false;
+  }
+  ASSERT(this, vec.iov_len == sizeof(header));
+  memcpy(&header, buf.data(), sizeof(header));
+  if (header.size <= sizeof(header) || header.size < min_size) {
+    return true;
+  }
+  buf.resize(header.size);
+  vec = { buf.data(), buf.size() };
+  if (fallible_ptrace(PTRACE_GETREGSET, which, &vec)) {
+    return false;
+  }
+  ASSERT(this, vec.iov_len == buf.size());
+  return true;
+}
+
+bool Task::read_aarch64_extra_regs() {
+  auto& caps = aarch64_vec_caps();
+  bool has_vec = caps.sve || caps.sme;
+  auto& data = extra_registers.data_;
+
+  extra_registers.format_ = ExtraRegisters::AARCH64_FPR;
+  data.clear();
+  data.resize(has_vec ? ExtraRegisters::AARCH64_VEC_DATA_OFFSET
+                      : ExtraRegisters::AARCH64_TPIDR_OFFSET + 8);
+  struct iovec vec = { data.data(), sizeof(ARM64Arch::user_fpregs_struct) };
+  if (fallible_ptrace(PTRACE_GETREGSET, NT_PRFPREG, &vec)) {
+    return false;
+  }
+  // The second word is TPIDR2. Kernels that don't know about it
+  // only give us the first one.
+  vec = { data.data() + ExtraRegisters::AARCH64_TPIDR_OFFSET,
+          size_t(caps.sme ? 16 : 8) };
+  if (fallible_ptrace(PTRACE_GETREGSET, NT_ARM_TLS, &vec)) {
+    return false;
+  }
+  if (!has_vec) {
+    return true;
+  }
+
+  ExtraRegisters::AArch64VecHeader header;
+  memset(&header, 0, sizeof(header));
+  std::vector<uint8_t> buf;
+  rr_aarch64_vec_regset_header regset_header;
+  // The regset that has the SVE registers in it, if any.
+  std::vector<uint8_t> sve_regs;
+
+  // Read the registers in the SVE format. If the registers in
+  // the FPSIMD format the regset has the same thing as NT_PRFPREG
+  // which we've already read so only the header is needed.
+  auto read_sve_regset = [&](int which, uint16_t* vl, uint32_t inherit_flag,
+                             bool* active) {
+    if (!get_aarch64_vec_regset(which, buf,
+                                sizeof(regset_header) +
+                                    sizeof(ARM64Arch::user_fpregs_struct) + 1)) {
+      return false;
+    }
+    memcpy(&regset_header, buf.data(), sizeof(regset_header));
+    *vl = regset_header.vl;
+    if (regset_header.flags & RR_SVE_PT_VL_INHERIT) {
+      header.flags |= inherit_flag;
+    }
+    // If the task is in the other mode (streaming vs non-streaming),
+    // only the header is returned.
+    *active = regset_header.size > sizeof(regset_header);
+    if (*active && (regset_header.flags & RR_SVE_PT_REGS_MASK) ==
+                       RR_SVE_PT_REGS_SVE) {
+      ASSERT(this, buf.size() >= sve_pt_sve_size(regset_header.vl));
+      header.flags |= ExtraRegisters::AARCH64_VEC_SVE_REGS;
+      sve_regs.swap(buf);
+    }
+    return true;
+  };
+
+  // Without SVE the task is in streaming mode if and only if
+  // the streaming SVE registers are available.
+  bool maybe_streaming = true;
+  if (caps.sve) {
+    bool active;
+    if (!read_sve_regset(NT_ARM_SVE, &header.sve_vl,
+                         ExtraRegisters::AARCH64_VEC_SVE_VL_INHERIT, &active)) {
+      return false;
+    }
+    maybe_streaming = !active;
+  }
+  std::vector<uint8_t> za;
+  uint8_t zt[ExtraRegisters::AARCH64_ZT_SIZE];
+  if (caps.sme) {
+    if (maybe_streaming) {
+      bool active;
+      if (!read_sve_regset(NT_ARM_SSVE, &header.sme_vl,
+                           ExtraRegisters::AARCH64_VEC_SME_VL_INHERIT,
+                           &active)) {
+        return false;
+      }
+      if (active) {
+        ASSERT(this, header.flags & ExtraRegisters::AARCH64_VEC_SVE_REGS)
+            << "Streaming SVE registers are not in the SVE format";
+        header.flags |= ExtraRegisters::AARCH64_VEC_SM;
+      }
+    }
+    if (!get_aarch64_vec_regset(NT_ARM_ZA, za, 0)) {
+      return false;
+    }
+    memcpy(&regset_header, za.data(), sizeof(regset_header));
+    header.sme_vl = regset_header.vl;
+    if (regset_header.flags & RR_SVE_PT_VL_INHERIT) {
+      header.flags |= ExtraRegisters::AARCH64_VEC_SME_VL_INHERIT;
+    } else {
+      header.flags &= ~ExtraRegisters::AARCH64_VEC_SME_VL_INHERIT;
+    }
+    if (regset_header.size > sizeof(regset_header)) {
+      ASSERT(this, za.size() >= sizeof(regset_header) +
+                                    size_t(header.sme_vl) * header.sme_vl);
+      header.flags |= ExtraRegisters::AARCH64_VEC_ZA;
+      if (caps.sme2) {
+        vec = { zt, sizeof(zt) };
+        if (fallible_ptrace(PTRACE_GETREGSET, NT_ARM_ZT, &vec)) {
+          return false;
+        }
+        header.flags |= ExtraRegisters::AARCH64_VEC_ZT;
+      }
+    }
+  }
+
+  memcpy(data.data() + ExtraRegisters::AARCH64_VEC_HEADER_OFFSET, &header,
+         sizeof(header));
+  if (header.flags & ExtraRegisters::AARCH64_VEC_SVE_REGS) {
+    size_t vl = (header.flags & ExtraRegisters::AARCH64_VEC_SM) ? header.sme_vl
+                                                                 : header.sve_vl;
+    const uint8_t* regs = sve_regs.data() + SVE_PT_REGS_OFFSET;
+    data.insert(data.end(), regs,
+                regs + ExtraRegisters::aarch64_sve_regs_size(vl));
+  }
+  if (header.flags & ExtraRegisters::AARCH64_VEC_ZA) {
+    const uint8_t* regs = za.data() + sizeof(regset_header);
+    data.insert(data.end(), regs, regs + size_t(header.sme_vl) * header.sme_vl);
+  }
+  if (header.flags & ExtraRegisters::AARCH64_VEC_ZT) {
+    data.insert(data.end(), zt, zt + sizeof(zt));
+  }
+  return true;
+}
+
+/**
+ * Do a PTRACE_SETREGSET.
+ * Returns false if it failed because the task is gone.
+ */
+bool Task::set_aarch64_regset(int which, const void* data, size_t size,
+                              const char* what) {
+  struct iovec vec = { const_cast<void*>(data), size };
+  errno = 0;
+  fallible_ptrace(PTRACE_SETREGSET, which, &vec);
+  if (errno == ESRCH) {
+    LOG(debug) << "set_aarch64_regset tid " << tid << " was not stopped";
+    return false;
+  }
+  ASSERT(this, !errno)
+      << "Failed to set " << what << " (errno " << errno << "). "
+      << "The hardware or the kernel may not support the SVE/SME "
+      << "features or vector lengths used.";
+  return true;
+}
+
+bool Task::write_aarch64_extra_regs() {
+  const auto& data = extra_registers.data_;
+  if (!extra_registers.aarch64_has_vec_header()) {
+    // No SVE and SME hardware, or a trace from a version of rr that
+    // didn't record their state.
+    if (!set_aarch64_regset(NT_PRFPREG, data.data(),
+                            sizeof(ARM64Arch::user_fpsimd_state),
+                            "FPSIMD registers")) {
+      return false;
+    }
+    if (data.size() >= ExtraRegisters::AARCH64_TPIDR_OFFSET + 8) {
+      return set_aarch64_regset(
+          NT_ARM_TLS, data.data() + ExtraRegisters::AARCH64_TPIDR_OFFSET, 8,
+          "TPIDR");
+    }
+    return true;
+  }
+
+  auto& caps = aarch64_vec_caps();
+  auto header = extra_registers.aarch64_vec_header();
+  bool streaming = header.flags & ExtraRegisters::AARCH64_VEC_SM;
+  bool has_sve_regs = header.flags & ExtraRegisters::AARCH64_VEC_SVE_REGS;
+  bool has_za = header.flags & ExtraRegisters::AARCH64_VEC_ZA;
+  ASSERT(this, caps.sme || !(streaming || has_za))
+      << "SME state used but SME is not supported here";
+  ASSERT(this, caps.sve || streaming || !has_sve_regs)
+      << "SVE state used but SVE is not supported here";
+
+  if (!set_aarch64_regset(NT_ARM_TLS,
+                          data.data() + ExtraRegisters::AARCH64_TPIDR_OFFSET,
+                          caps.sme ? 16 : 8, "TPIDR/TPIDR2")) {
+    return false;
+  }
+
+  std::vector<uint8_t> buf;
+  rr_aarch64_vec_regset_header regset_header;
+  // Set a regset and check that we got the vector length that we wanted.
+  // The kernel only complains about that itself if there are registers
+  // following the header.
+  auto set_vec_regset = [&](int which, const char* what) {
+    if (!set_aarch64_regset(which, buf.data(), buf.size(), what)) {
+      return false;
+    }
+    rr_aarch64_vec_regset_header new_header;
+    struct iovec vec = { &new_header, sizeof(new_header) };
+    if (fallible_ptrace(PTRACE_GETREGSET, which, &vec)) {
+      return false;
+    }
+    ASSERT(this, new_header.vl == regset_header.vl)
+        << "Failed to set vector length " << regset_header.vl << " for "
+        << what << ", got " << new_header.vl;
+    return true;
+  };
+  auto init_buf = [&](size_t size, uint16_t vl, uint16_t flags) {
+    buf.clear();
+    buf.resize(size);
+    memset(&regset_header, 0, sizeof(regset_header));
+    regset_header.size = size;
+    regset_header.vl = vl;
+    regset_header.flags = flags;
+    memcpy(buf.data(), &regset_header, sizeof(regset_header));
+  };
+  auto init_sve_format_buf = [&](size_t vl, uint16_t flags) {
+    init_buf(sve_pt_sve_size(vl), vl, RR_SVE_PT_REGS_SVE | flags);
+    uint8_t* regs = buf.data() + SVE_PT_REGS_OFFSET;
+    memcpy(regs, extra_registers.aarch64_sve_regs(),
+           ExtraRegisters::aarch64_sve_regs_size(vl));
+    ARM64Arch::user_fpsimd_state fpsimd;
+    memcpy(&fpsimd, data.data(), sizeof(fpsimd));
+    for (int i = 0; i < 32; ++i) {
+      memcpy(regs + i * vl, &fpsimd.vregs[i], 16);
+    }
+    // fpsr followed by fpcr
+    memcpy(buf.data() + sve_pt_fpsr_offset(vl), &fpsimd.fpsr,
+           2 * sizeof(uint32_t));
+  };
+  auto init_fpsimd_format_buf = [&](size_t vl, uint16_t flags) {
+    init_buf(sizeof(regset_header) + sizeof(ARM64Arch::user_fpsimd_state), vl,
+             RR_SVE_PT_REGS_FPSIMD | flags);
+    memcpy(buf.data() + sizeof(regset_header), data.data(),
+           sizeof(ARM64Arch::user_fpsimd_state));
+  };
+
+  // Changing the SME vector length makes the kernel leave streaming mode
+  // and discard ZA so we have to set it first. Setting NT_ARM_SVE also
+  // leaves streaming mode.
+  if (caps.sme) {
+    ASSERT(this, header.sme_vl)
+        << "SME is not supported where the trace was recorded";
+    uint16_t sme_flags =
+        (header.flags & ExtraRegisters::AARCH64_VEC_SME_VL_INHERIT)
+            ? RR_SVE_PT_VL_INHERIT
+            : 0;
+    // Just the header disables ZA.
+    size_t za_size = has_za ? size_t(header.sme_vl) * header.sme_vl : 0;
+    init_buf(sizeof(regset_header) + za_size, header.sme_vl, sme_flags);
+    if (has_za) {
+      memcpy(buf.data() + sizeof(regset_header), extra_registers.aarch64_za(),
+             za_size);
+    }
+    if (!set_vec_regset(NT_ARM_ZA, "ZA")) {
+      return false;
+    }
+    if (caps.sme2 && has_za) {
+      // If there's no ZT0 in a trace from hardware without SME2,
+      // ZT0 was zeroed when we enabled ZA. Setting it enables ZA
+      // so don't do it otherwise.
+      if (const uint8_t* zt = extra_registers.aarch64_zt()) {
+        if (!set_aarch64_regset(NT_ARM_ZT, zt, ExtraRegisters::AARCH64_ZT_SIZE,
+                                "ZT0")) {
+          return false;
+        }
+      }
+    }
+  }
+  if (caps.sve) {
+    if (!header.sve_vl) {
+      // SVE was not supported where this was recorded. Leave the vector
+      // length alone since the tracee doesn't care.
+      ASSERT(this, !caps.sme || !streaming)
+          << "Can't restore streaming mode from non-SVE trace";
+      if (caps.sme) {
+        // Make sure we're not in streaming mode.
+        rr_aarch64_vec_regset_header current;
+        struct iovec vec = { &current, sizeof(current) };
+        if (fallible_ptrace(PTRACE_GETREGSET, NT_ARM_SVE, &vec)) {
+          return false;
+        }
+        init_fpsimd_format_buf(current.vl,
+                               current.flags & RR_SVE_PT_VL_INHERIT);
+        return set_vec_regset(NT_ARM_SVE, "FPSIMD registers");
+      }
+      return set_aarch64_regset(NT_PRFPREG, data.data(),
+                                sizeof(ARM64Arch::user_fpsimd_state),
+                                "FPSIMD registers");
+    }
+    uint16_t sve_flags =
+        (header.flags & ExtraRegisters::AARCH64_VEC_SVE_VL_INHERIT)
+            ? RR_SVE_PT_VL_INHERIT
+            : 0;
+    if (streaming) {
+      // Just set the vector length (and leave streaming mode,
+      // which we're about to enter again).
+      init_buf(sizeof(regset_header), header.sve_vl,
+               RR_SVE_PT_REGS_FPSIMD | sve_flags);
+    } else if (has_sve_regs) {
+      init_sve_format_buf(header.sve_vl, sve_flags);
+    } else {
+      init_fpsimd_format_buf(header.sve_vl, sve_flags);
+    }
+    if (!set_vec_regset(NT_ARM_SVE, "SVE registers")) {
+      return false;
+    }
+  } else if (!streaming) {
+    // SME without SVE. We can only leave streaming mode by setting
+    // NT_ARM_SVE with a vector length of 0. Older kernels don't
+    // support this, in which case we have no way to do it and
+    // have to hope that we're not in streaming mode.
+    init_fpsimd_format_buf(0, 0);
+    struct iovec vec = { buf.data(), buf.size() };
+    errno = 0;
+    fallible_ptrace(PTRACE_SETREGSET, NT_ARM_SVE, &vec);
+    if (errno == ESRCH) {
+      return false;
+    }
+    if (errno) {
+      return set_aarch64_regset(NT_PRFPREG, data.data(),
+                                sizeof(ARM64Arch::user_fpsimd_state),
+                                "FPSIMD registers");
+    }
+  }
+  if (streaming) {
+    // This enters streaming mode.
+    init_sve_format_buf(
+        header.sme_vl,
+        (header.flags & ExtraRegisters::AARCH64_VEC_SME_VL_INHERIT)
+            ? RR_SVE_PT_VL_INHERIT
+            : 0);
+    if (!set_vec_regset(NT_ARM_SSVE, "streaming SVE registers")) {
+      return false;
+    }
+  }
+  return true;
+}
+#endif
+
 void Task::set_extra_regs(const ExtraRegisters& regs) {
   ASSERT(this, !regs.empty()) << "Trying to set empty ExtraRegisters";
   ASSERT(this, regs.arch() == arch())
@@ -1970,23 +2362,13 @@ void Task::set_extra_regs(const ExtraRegisters& regs) {
       break;
     }
     case ExtraRegisters::AARCH64_FPR: {
-      struct iovec vec = { extra_registers.data_.data(),
-                           sizeof(ARM64Arch::user_fpsimd_state) };
-      if (ptrace_if_stopped(PTRACE_SETREGSET, NT_PRFPREG, &vec)) {
+#if defined(__aarch64__)
+      if (write_aarch64_extra_regs()) {
         /* If that failed, the task was killed and it should not matter what
            we tried to set. But we will remember that our registers are dirty. */
         extra_registers_known = true;
       }
-      if (extra_registers.data_.size() >=
-          sizeof(ARM64Arch::user_fpsimd_state) + 8) {
-        vec = { extra_registers.data_.data() + sizeof(ARM64Arch::user_fpsimd_state),
-                8 };
-        if (ptrace_if_stopped(PTRACE_SETREGSET, NT_ARM_TLS, &vec)) {
-          /* If that failed, the task was killed and it should not matter what
-             we tried to set. But we will remember that our registers are dirty. */
-          extra_registers_known = true;
-        }
-      }
+#endif
       break;
     }
     default:

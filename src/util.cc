@@ -183,6 +183,23 @@ template <typename Arch> void patch_auxv_clear_bits_arch(RecordTask* t, uintptr_
   patch_auxv_arch<Arch>(t, search, [&](uint64_t v) { return v & ~bits; });
 }
 
+static AArch64VecCaps compute_aarch64_vec_caps() {
+  AArch64VecCaps caps = { false, false, false };
+#ifdef __aarch64__
+  unsigned long hwcap = getauxval(AT_HWCAP);
+  unsigned long hwcap2 = getauxval(AT_HWCAP2);
+  caps.sve = !!(hwcap & RR_AARCH64_HWCAP_SVE);
+  caps.sme = !!(hwcap2 & RR_AARCH64_HWCAP2_SME);
+  caps.sme2 = caps.sme && (hwcap2 & RR_AARCH64_HWCAP2_SME2);
+#endif
+  return caps;
+}
+
+const AArch64VecCaps& aarch64_vec_caps() {
+  static const AArch64VecCaps caps = compute_aarch64_vec_caps();
+  return caps;
+}
+
 void patch_auxv_clear_bits(RecordTask* t, uintptr_t search, uint64_t bits) {
   RR_ARCH_FUNCTION(patch_auxv_clear_bits_arch, t->arch(), t, search, bits);
 }
