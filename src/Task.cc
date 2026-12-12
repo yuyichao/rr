@@ -1931,6 +1931,45 @@ bool Task::flush_regs() {
   return !registers_dirty;
 }
 
+bool Task::may_have_aarch64_syscall_volatile_state() {
+#if defined(__aarch64__)
+  auto& caps = aarch64_vec_caps();
+  if (!caps.sve && !caps.sme) {
+    return false;
+  }
+  // Just look at the header of the regset to see what kind of state there is.
+  rr_aarch64_vec_regset_header header;
+  struct iovec vec = { &header, sizeof(header) };
+  if (caps.sve) {
+    if (fallible_ptrace(PTRACE_GETREGSET, NT_ARM_SVE, &vec)) {
+      return false;
+    }
+    // If there's only the header we're in streaming mode. Otherwise only
+    // the SVE format has registers that are not shared with FPSIMD.
+    return header.size <= sizeof(header) ||
+           (header.flags & RR_SVE_PT_REGS_MASK) == RR_SVE_PT_REGS_SVE;
+  }
+  if (fallible_ptrace(PTRACE_GETREGSET, NT_ARM_SSVE, &vec)) {
+    return false;
+  }
+  return header.size > sizeof(header);
+#else
+  return false;
+#endif
+}
+
+void Task::apply_aarch64_syscall_effects() {
+  if (!may_have_aarch64_syscall_volatile_state()) {
+    return;
+  }
+  auto e_ptr = extra_regs_fallible();
+  if (e_ptr && e_ptr->aarch64_syscall_changes_state()) {
+    ExtraRegisters e = *e_ptr;
+    e.aarch64_apply_syscall_effects();
+    set_extra_regs(e);
+  }
+}
+
 bool Task::get_aarch64_raw_vec_regset(int which, std::vector<uint8_t>& data) {
   struct iovec vec = { data.data(), data.size() };
   errno = 0;

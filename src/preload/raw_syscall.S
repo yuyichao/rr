@@ -159,6 +159,72 @@ _raw_syscall:
         mov x4,x5
         mov x5,x6
         blr x7
+#ifdef RR_HAS_PRELOAD_GLOBALS
+        // The kernel discards the SVE state that is not shared with the
+        // FPSIMD registers when it's entered for a syscall. Depending on
+        // the syscall instruction we just used, that has not happened
+        // either now or when this is replayed. Do the same thing here
+        // if rr told us to so that the state is the same in both cases.
+        // (The kernel also leaves streaming mode. We don't have to deal
+        // with that since code using the FPSIMD registers like the
+        // syscallbuf can't run in streaming mode anyway.)
+        // This is globals.aarch64_clear_sve_on_syscall
+        adrp x1, globals
+        ldrb w1, [x1, #:lo12:globals + 4]
+        cbz w1, 1f
+        .arch_extension sve
+        pfalse p0.b
+        pfalse p1.b
+        pfalse p2.b
+        pfalse p3.b
+        pfalse p4.b
+        pfalse p5.b
+        pfalse p6.b
+        pfalse p7.b
+        pfalse p8.b
+        pfalse p9.b
+        pfalse p10.b
+        pfalse p11.b
+        pfalse p12.b
+        pfalse p13.b
+        pfalse p14.b
+        pfalse p15.b
+        wrffr p0.b
+        // Writing a V register clears the rest of the Z register.
+        mov v0.16b, v0.16b
+        mov v1.16b, v1.16b
+        mov v2.16b, v2.16b
+        mov v3.16b, v3.16b
+        mov v4.16b, v4.16b
+        mov v5.16b, v5.16b
+        mov v6.16b, v6.16b
+        mov v7.16b, v7.16b
+        mov v8.16b, v8.16b
+        mov v9.16b, v9.16b
+        mov v10.16b, v10.16b
+        mov v11.16b, v11.16b
+        mov v12.16b, v12.16b
+        mov v13.16b, v13.16b
+        mov v14.16b, v14.16b
+        mov v15.16b, v15.16b
+        mov v16.16b, v16.16b
+        mov v17.16b, v17.16b
+        mov v18.16b, v18.16b
+        mov v19.16b, v19.16b
+        mov v20.16b, v20.16b
+        mov v21.16b, v21.16b
+        mov v22.16b, v22.16b
+        mov v23.16b, v23.16b
+        mov v24.16b, v24.16b
+        mov v25.16b, v25.16b
+        mov v26.16b, v26.16b
+        mov v27.16b, v27.16b
+        mov v28.16b, v28.16b
+        mov v29.16b, v29.16b
+        mov v30.16b, v30.16b
+        mov v31.16b, v31.16b
+1:
+#endif
         ldr x30, [sp], 32
         .cfi_def_cfa_offset 0
         .cfi_restore x30

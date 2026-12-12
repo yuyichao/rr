@@ -334,6 +334,33 @@ void ExtraRegisters::aarch64_set_tls_regset(const uint8_t* data, size_t size) {
 // The value of FPSR after PSTATE.SM changes
 static const uint32_t AARCH64_FPSR_AFTER_SM_CHANGE = 0x0800009f;
 
+bool ExtraRegisters::aarch64_syscall_changes_state() const {
+  auto header = aarch64_vec_header();
+  if (!(header.flags & AARCH64_VEC_SVE_REGS)) {
+    return false;
+  }
+  if (header.flags & AARCH64_VEC_SM) {
+    return true;
+  }
+  size_t vl = header.sve_vl;
+  const uint8_t* regs = aarch64_sve_regs();
+  auto is_zero = [](const uint8_t* data, size_t size) {
+    for (size_t i = 0; i < size; ++i) {
+      if (data[i]) {
+        return false;
+      }
+    }
+    return true;
+  };
+  for (int i = 0; i < 32; ++i) {
+    if (!is_zero(regs + i * vl + 16, vl - 16)) {
+      return true;
+    }
+  }
+  // P0-P15 and FFR
+  return !is_zero(regs + 32 * vl, 17 * (vl / 8));
+}
+
 bool ExtraRegisters::aarch64_apply_syscall_effects() {
   auto header = aarch64_vec_header();
   if (!(header.flags & AARCH64_VEC_SVE_REGS)) {

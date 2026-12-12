@@ -7,6 +7,7 @@
 
 #include <vector>
 
+#include "ExtraRegisters.h"
 #include "Registers.h"
 #include "ScopedFd.h"
 #include "Task.h"
@@ -330,6 +331,9 @@ private:
 
   Task* t;
   Registers initial_regs;
+  // On AArch64 syscalls discard some of the SVE state. If the task has
+  // any, it's saved here so that we can restore it.
+  ExtraRegisters initial_extra_regs;
   remote_code_ptr initial_ip;
   remote_ptr<void> initial_sp;
   bool initial_at_seccomp;

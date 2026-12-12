@@ -639,6 +639,19 @@ public:
   void set_extra_regs(const ExtraRegisters& regs);
 
   /**
+   * AArch64: returns true if the task may have SVE state that a syscall
+   * would change (see `apply_aarch64_syscall_effects`). This is cheap.
+   */
+  bool may_have_aarch64_syscall_volatile_state();
+  /**
+   * AArch64: change the SVE/SME state the same way the kernel does when
+   * it is entered for a syscall, i.e. leave streaming mode and clear
+   * the SVE state that is not shared with the FPSIMD registers.
+   * This is for syscalls that we don't let the tracee enter the kernel for.
+   */
+  void apply_aarch64_syscall_effects();
+
+  /**
    * Read or write the AArch64 SVE/SME regset `which` (NT_ARM_SVE, NT_ARM_SSVE,
    * NT_ARM_ZA or NT_ARM_ZT) in the kernel's format. For reads, the size of
    * `data` is the maximum size to read and is updated to what was read.

@@ -144,6 +144,11 @@ public:
   std::vector<uint8_t> aarch64_tls_regset() const;
   void aarch64_set_tls_regset(const uint8_t* data, size_t size);
   /**
+   * Returns true if a syscall would change the state, i.e. if
+   * `aarch64_apply_syscall_effects` would change any register values.
+   */
+  bool aarch64_syscall_changes_state() const;
+  /**
    * Change the state to what the kernel leaves it in after a syscall.
    * Returns true if the state changed.
    */

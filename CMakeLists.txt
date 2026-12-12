@@ -539,6 +539,8 @@ foreach(file ${PRELOAD_FILES})
                               PROPERTIES COMPILE_FLAGS ${PRELOAD_COMPILE_FLAGS})
 endforeach(file)
 set_target_properties(rrpreload PROPERTIES LINK_FLAGS "${PRELOAD_LINK_FLAGS} ${LINKER_FLAGS}")
+# raw_syscall.S is also used by librraudit, which doesn't have the preload globals.
+target_compile_definitions(rrpreload PRIVATE RR_HAS_PRELOAD_GLOBALS=1)
 set_target_properties(rrpreload PROPERTIES INSTALL_RPATH "\$ORIGIN")
 
 if(RTLD_AUDIT)
@@ -1598,7 +1600,9 @@ set(BASIC_TESTS
   arm/tagged_addr_ctrl
   arm/tagged_addr_syscalls
   arm/sme_regs
+  arm/sme_syscall
   arm/sve_regs
+  arm/sve_syscall
   arm/sve_vl
   tgkill
   thread_yield

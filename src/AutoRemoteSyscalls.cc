@@ -105,6 +105,12 @@ AutoRemoteSyscalls::AutoRemoteSyscalls(Task* t,
     // seccomp traps during replay.
     ASSERT(t, t->session().is_recording());
   }
+  if (t->may_have_aarch64_syscall_volatile_state()) {
+    auto e = t->extra_regs_fallible();
+    if (e && e->aarch64_syscall_changes_state()) {
+      initial_extra_regs = *e;
+    }
+  }
   // We support two paths for syscalls:
   // -- a fast path using a privileged untraced syscall and PTRACE_SINGLESTEP.
   // This only requires a single task-wait.
@@ -342,6 +348,9 @@ void AutoRemoteSyscalls::restore_state_to(Task* t) {
   } else {
     // Restore stomped registers.
     t->set_regs(regs);
+  }
+  if (!initial_extra_regs.empty()) {
+    t->set_extra_regs(initial_extra_regs);
   }
   t->set_status(restore_wait_status);
   if (restore_sigmask) {

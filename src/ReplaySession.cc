@@ -796,6 +796,8 @@ static void emulate_syscall_entry(ReplayTask* t, const TraceFrame& frame,
   r.set_ip(syscall_instruction.increment_by_syscall_insn_length(t->arch()));
   r.emulate_syscall_entry();
   t->set_regs(r);
+  // The tracee didn't enter the kernel.
+  t->apply_aarch64_syscall_effects();
   t->canonicalize_regs(frame.event().Syscall().arch());
   t->validate_regs();
 }
@@ -956,6 +958,9 @@ static bool do_replay_assist(Task* t) {
   ASSERT(t, next_rec.replay_assist);
   Registers regs = t->regs();
   regs.set_syscall_result(next_rec.ret);
+  // This was a syscall during recording but we got a breakpoint instead
+  // of entering the kernel.
+  t->apply_aarch64_syscall_effects();
   t->on_syscall_exit(next_rec.syscallno, t->arch(), regs);
   if (orig_ip != exit_ip) {
     auto r = t->regs();

@@ -272,8 +272,17 @@ struct preload_globals {
   unsigned char in_chaos;
   /* The signal to use for desched events */
   unsigned char desched_sig;
+  /* AArch64 only. 1 if the syscallbuf has to clear the SVE state that the
+     kernel discards on syscall (everything other than the bits shared with
+     the FPSIMD registers) after doing an untraced syscall. Syscalls
+     that we buffer don't enter the kernel during replay, and replay-only
+     syscalls don't enter the kernel during recording.
+     Set by rr during recording (the modification is recorded) on hardware
+     with SVE. Never written during replay, this field does not exist in
+     old traces. */
+  unsigned char aarch64_clear_sve_on_syscall;
   /* RESERVED */
-  int reserved;
+  unsigned char reserved[3];
   /**
    * Set by rr.
    * For each fd, indicate a class that is valid for all fds with the given

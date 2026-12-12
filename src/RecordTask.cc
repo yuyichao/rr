@@ -429,6 +429,18 @@ template <typename Arch> static void do_preload_init_arch(RecordTask* t) {
   t->write_mem(desched_sig_ptr, desched_sig);
   t->record_local(desched_sig_ptr, &desched_sig);
 
+  // Don't do this if we're hiding SVE from the tracee. The tracee shouldn't
+  // be using SVE then and this would stop the trace from being replayed
+  // on hardware without SVE.
+  unsigned char clear_sve = t->arch() == aarch64 && aarch64_vec_caps().sve &&
+      !t->session().disable_cpuid_features().aarch64_sve;
+  if (clear_sve) {
+    auto clear_sve_ptr =
+        REMOTE_PTR_FIELD(params.globals.rptr(), aarch64_clear_sve_on_syscall);
+    t->write_mem(clear_sve_ptr, clear_sve);
+    t->record_local(clear_sve_ptr, &clear_sve);
+  }
+
   uint64_t random_seed;
   do {
     random_seed = rand() | (uint64_t(rand()) << 32);

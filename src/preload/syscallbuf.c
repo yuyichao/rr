@@ -191,6 +191,9 @@ static int buffer_enabled;
 static int process_inited;
 
 RR_HIDDEN struct preload_globals globals;
+/* raw_syscall.S hardcodes this offset. */
+_Static_assert(offsetof(struct preload_globals, aarch64_clear_sve_on_syscall) == 4,
+               "Update _raw_syscall");
 
 static struct preload_thread_locals* const thread_locals =
     (struct preload_thread_locals*)PRELOAD_THREAD_LOCALS_ADDR;
