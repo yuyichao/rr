@@ -1606,6 +1606,7 @@ set(BASIC_TESTS
   arm/sve_ff
   arm/sve_ff_jit
   arm/sve_regs
+  arm/sve_scatter_gather_async_signal
   arm/sve_syscall
   arm/sve_vl
   tgkill
