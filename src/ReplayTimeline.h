@@ -424,6 +424,13 @@ private:
   ReplayResult replay_step_to_event(FrameTime time,
                                     ReplayStepToMarkStrategy& strategy);
   ReplayResult singlestep_with_breakpoints_disabled();
+  // Advance the current task towards |ticks_target|. Repeating this until
+  // the task's tick count reaches |ticks_target| stops at the same point as
+  // repeated RUN_SINGLESTEP_FAST_FORWARD steps would, but where possible
+  // each call runs to the end of a block instead of a single instruction.
+  // If |end| is given, don't run past it either.
+  ReplayResult step_towards_ticks(Ticks ticks_target,
+                                  const Mark* end = nullptr);
   bool fix_watchpoint_coalescing_quirk(ReplayResult& result,
                                        const ProtoMark& before);
   Mark find_singlestep_before(const Mark& mark);

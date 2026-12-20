@@ -629,6 +629,7 @@ set(RR_SOURCES
   src/EmuFs.cc
   src/Event.cc
   src/ExtraRegisters.cc
+  src/block_step.cc
   src/fast_forward.cc
   src/FdTable.cc
   src/FileMonitor.cc

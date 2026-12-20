@@ -3,8 +3,12 @@
 #include "ReplayTimeline.h"
 
 #include <math.h>
+#include <sys/mman.h>
+
+#include <algorithm>
 #include <sstream>
 
+#include "block_step.h"
 #include "core.h"
 #include "fast_forward.h"
 #include "log.h"
@@ -444,9 +448,9 @@ void ReplayTimeline::seek_to_ticks(FrameTime time, Ticks ticks) {
       }
     }
 
-    // Then singlestep until we hit our ticks target
+    // Then step until we hit our ticks target
     while (t->tick_count() < ticks) {
-      current->replay_step(RUN_SINGLESTEP_FAST_FORWARD);
+      step_towards_ticks(ticks);
     }
   }
 }
@@ -824,6 +828,97 @@ ReplayResult ReplayTimeline::singlestep_with_breakpoints_disabled() {
   unapply_breakpoints_internal();
   auto result = current->replay_step(RUN_SINGLESTEP);
   apply_breakpoints_internal();
+  return result;
+}
+
+/* Whether the next replay step runs the current task's code, so we can do
+   that ourselves. Otherwise, e.g. if it's in a syscall and the next step
+   exits that, or no step has been set up yet, replay_step() must do it. */
+static bool next_step_runs_code(ReplaySession& session) {
+  switch (session.current_step_key().as_int()) {
+    case TSTEP_ENTER_SYSCALL:
+    case TSTEP_PATCH_SYSCALL:
+    case TSTEP_DETERMINISTIC_SIGNAL:
+    case TSTEP_PROGRAM_ASYNC_SIGNAL_INTERRUPT:
+      return true;
+    default:
+      return false;
+  }
+}
+
+ReplayResult ReplayTimeline::step_towards_ticks(Ticks ticks_target,
+                                                const Mark* end) {
+  ReplayTask* t = current->current_task();
+  BlockStepper stepper(t);
+  if (!stepper.supported()) {
+    return current->replay_step(RUN_SINGLESTEP_FAST_FORWARD);
+  }
+  // Single-stepping would stop at |end| (if this task gets there), so we
+  // must too.
+  remote_code_ptr end_stop;
+  bool can_resume = true;
+  if (end && end->ptr->proto.key.trace_time == current->trace_reader().time()) {
+    end_stop = end->ptr->proto.regs.ip();
+    remote_ptr<void> end_addr = end_stop.to_data_ptr<void>();
+    can_resume = t->vm()->has_mapping(end_addr) &&
+                 (t->vm()->mapping_of(end_addr).map.prot() & PROT_EXEC);
+  }
+
+  TaskUid tuid = t->tuid();
+  ReplayResult result;
+  bool progressed = false;
+  while (t->tick_count() < ticks_target && next_step_runs_code(*current)) {
+    remote_code_ptr ip = t->ip();
+    if ((progressed && ip == end_stop) || stepper.is_existing_stop(t, ip)) {
+      break;
+    }
+    // The current trace frame's event (e.g. an async signal) happens at its
+    // tick count, possibly anywhere in the block that starts there, so leave
+    // that block to replay_step().
+    Ticks frame_ticks = current->current_trace_frame().ticks();
+    if (t->tick_count() < frame_ticks &&
+        stepper.emulate_branch(t, min(ticks_target, frame_ticks))) {
+      progressed = true;
+      continue;
+    }
+    if (!can_resume || ip == end_stop) {
+      break;
+    }
+    remote_code_ptr stop =
+        stepper.next_stop(t, ticks_target - t->tick_count());
+    if (stop.is_null()) {
+      break;
+    }
+    LOG(debug) << "Block-stepping from " << ip << " to " << stop;
+    if (!end_stop.is_null()) {
+      stepper.add_stop(t, end_stop);
+    }
+    stepper.add_stop(t, stop);
+    result = current->replay_step(RUN_CONTINUE);
+    progressed = true;
+    ReplayTask* now = current->current_task();
+    if (result.status != REPLAY_CONTINUE || !now || now->tuid() != tuid ||
+        !result.break_status.breakpoint_hit ||
+        !stepper.is_our_stop(now->ip())) {
+      break;
+    }
+    t = now;
+    // next_stop() shouldn't let us run past the target.
+    ASSERT(t, t->tick_count() < ticks_target)
+        << "Block-stepping overshot the ticks target " << ticks_target
+        << ": at " << t->tick_count();
+  }
+  stepper.remove_stops();
+  if (!progressed) {
+    return current->replay_step(RUN_SINGLESTEP_FAST_FORWARD);
+  }
+  // If we hit one of our breakpoints and there is no client breakpoint
+  // there, pretend we didn't hit it.
+  ReplayTask* now = current->current_task();
+  if (result.break_status.breakpoint_hit && now &&
+      !has_breakpoint_at_address(now, now->ip())) {
+    result.break_status.breakpoint_hit = false;
+  }
   return result;
 }
 
@@ -1250,7 +1345,11 @@ ReplayResult ReplayTimeline::reverse_singlestep(
             constraints.ticks_target =
                 constraints.command == RUN_CONTINUE ? ticks_target : 0;
             ReplayResult result;
-            result = current->replay_step(constraints);
+            if (constraints.command == RUN_SINGLESTEP_FAST_FORWARD) {
+              result = step_towards_ticks(ticks_target, &end);
+            } else {
+              result = current->replay_step(constraints);
+            }
             if (result.break_status.approaching_ticks_target) {
               LOG(debug) << "   approached ticks target at "
                          << current_mark_key();
