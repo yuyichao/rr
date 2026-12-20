@@ -216,12 +216,19 @@ int main(void) {
   test_assert(0 == vmsplice(closed_fds[0], iov, 1, 0));
   test_assert(0 == close(closed_fds[0]));
 
-  /* The kernel takes nr_segs as an unsigned int. */
+  /* Older kernels take nr_segs as an unsigned int. Since vmsplice became a
+     wrapper around preadv2/pwritev2, it's an unsigned long and this is
+     more than UIO_MAXIOV. */
   test_assert(10 == write(fds[1], buf, 10));
   memset(out, 0, SIZE);
   n = syscall(SYS_vmsplice, fds[0], iov,
               (unsigned long)(((uint64_t)1 << 32) | 1), 0);
-  test_assert(n == 10);
+  if (n == -1) {
+    test_assert(errno == EINVAL);
+    read_all(fds[0], out, 10);
+  } else {
+    test_assert(n == 10);
+  }
   check_pattern(out, 0, 10);
 
   /* Errors. */
