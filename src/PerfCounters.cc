@@ -194,6 +194,17 @@ static uint32_t pmu_semantics_flags;
  */
 #define PMU_SKID_UNBOUNDED (1<<4)
 
+/*
+ * Whether the ticks event also counts conditional branches that are not
+ * taken. RCB counters always do. For PMU_TICKS_TAKEN_BRANCHES counters,
+ * this lets us emulate a conditional branch either way. With neither flag
+ * we don't know, and only taken conditional branches can be emulated.
+ * (Two flags rather than one since the flags of different cores are
+ * combined by keeping the ones they all have.)
+ */
+#define PMU_TICKS_COUNTS_NOT_TAKEN (1<<5)
+#define PMU_TICKS_SKIPS_NOT_TAKEN (1<<6)
+
 struct PmuConfig {
   CpuMicroarch uarch;
   const char* name;
@@ -271,23 +282,30 @@ static const PmuConfig pmu_configs[] = {
   { AMDZen6, "AMD Zen 6", 0x5100d1, 0, 0, 10000, PMU_TICKS_RCB | PMU_SKID_UNBOUNDED },
   // Performance cores from ARM from cortex-a76 on (including neoverse-n1 and later)
   // have the following counters that are reliable enough for us.
-  // 0x21 == BR_RETIRED - Architecturally retired taken branches
+  // 0x21 == BR_RETIRED - Architecturally retired branches, taken or not
   // 0x6F == STREX_SPEC - Speculatively executed strex instructions
   // 0x11 == CPU_CYCLES - Cycle
-  { ARMNeoverseN1, "ARM Neoverse N1", 0x21, 0, 0x6F, 1000, PMU_TICKS_TAKEN_BRANCHES,
+  { ARMNeoverseN1, "ARM Neoverse N1", 0x21, 0, 0x6F, 1000,
+    PMU_TICKS_TAKEN_BRANCHES | PMU_TICKS_COUNTS_NOT_TAKEN,
     "armv8_pmuv3_0", 0x11, -1, -1 },
-  { ARMNeoverseN2, "ARM Neoverse N2", 0x21, 0, 0x6F, 1000, PMU_TICKS_TAKEN_BRANCHES,
+  { ARMNeoverseN2, "ARM Neoverse N2", 0x21, 0, 0x6F, 1000,
+    PMU_TICKS_TAKEN_BRANCHES | PMU_TICKS_COUNTS_NOT_TAKEN,
     "armv8_pmuv3_0", 0x11, -1, -1 },
-  { ARMNeoverseN3, "ARM Neoverse N3", 0x21, 0, 0x6F, 1000, PMU_TICKS_TAKEN_BRANCHES,
+  { ARMNeoverseN3, "ARM Neoverse N3", 0x21, 0, 0x6F, 1000,
+    PMU_TICKS_TAKEN_BRANCHES | PMU_TICKS_COUNTS_NOT_TAKEN,
     "armv8_pmuv3_0", 0x11, -1, -1 },
   { ARMNeoverseE1, "ARM Neoverse E1", 0, 0, 0, 0, 0 },
-  { ARMNeoverseV1, "ARM Neoverse V1", 0x21, 0, 0x6F, 1000, PMU_TICKS_TAKEN_BRANCHES,
+  { ARMNeoverseV1, "ARM Neoverse V1", 0x21, 0, 0x6F, 1000,
+    PMU_TICKS_TAKEN_BRANCHES | PMU_TICKS_COUNTS_NOT_TAKEN,
     "armv8_pmuv3_0", 0x11, -1, -1 },
-  { ARMNeoverseV2, "ARM Neoverse V2", 0x21, 0, 0x6F, 1000, PMU_TICKS_TAKEN_BRANCHES,
+  { ARMNeoverseV2, "ARM Neoverse V2", 0x21, 0, 0x6F, 1000,
+    PMU_TICKS_TAKEN_BRANCHES | PMU_TICKS_COUNTS_NOT_TAKEN,
     "armv8_pmuv3_0", 0x11, -1, -1 },
-  { ARMNeoverseV3AE, "ARM Neoverse V3AE", 0x21, 0, 0x6F, 1000, PMU_TICKS_TAKEN_BRANCHES,
+  { ARMNeoverseV3AE, "ARM Neoverse V3AE", 0x21, 0, 0x6F, 1000,
+    PMU_TICKS_TAKEN_BRANCHES | PMU_TICKS_COUNTS_NOT_TAKEN,
     "armv8_pmuv3_0", 0x11, -1, -1 },
-  { ARMNeoverseV3, "ARM Neoverse V3", 0x21, 0, 0x6F, 1000, PMU_TICKS_TAKEN_BRANCHES,
+  { ARMNeoverseV3, "ARM Neoverse V3", 0x21, 0, 0x6F, 1000,
+    PMU_TICKS_TAKEN_BRANCHES | PMU_TICKS_COUNTS_NOT_TAKEN,
     "armv8_pmuv3_0", 0x11, -1, -1 },
   // cortex-a55, cortex-a75 and neoverse-e1 counts uarch ISB
   // as retired branches so the BR_RETIRED counter is not reliable.
@@ -301,28 +319,39 @@ static const PmuConfig pmu_configs[] = {
   // none of them (including the sums) seems to be useful/reliable enough.
   { ARMCortexA55, "ARM Cortex A55", 0, 0, 0, 0, 0 },
   { ARMCortexA75, "ARM Cortex A75", 0, 0, 0, 0, 0 },
-  { ARMCortexA76, "ARM Cortex A76", 0x21, 0, 0x6F, 10000, PMU_TICKS_TAKEN_BRANCHES,
+  { ARMCortexA76, "ARM Cortex A76", 0x21, 0, 0x6F, 10000,
+    PMU_TICKS_TAKEN_BRANCHES | PMU_TICKS_COUNTS_NOT_TAKEN,
     "armv8_pmuv3", 0x11, -1, -1 },
-  { ARMCortexA77, "ARM Cortex A77", 0x21, 0, 0x6F, 10000, PMU_TICKS_TAKEN_BRANCHES,
+  { ARMCortexA77, "ARM Cortex A77", 0x21, 0, 0x6F, 10000,
+    PMU_TICKS_TAKEN_BRANCHES | PMU_TICKS_COUNTS_NOT_TAKEN,
     "armv8_pmuv3", 0x11, -1, -1 },
-  { ARMCortexA78, "ARM Cortex A78", 0x21, 0, 0x6F, 10000, PMU_TICKS_TAKEN_BRANCHES,
+  { ARMCortexA78, "ARM Cortex A78", 0x21, 0, 0x6F, 10000,
+    PMU_TICKS_TAKEN_BRANCHES | PMU_TICKS_COUNTS_NOT_TAKEN,
     "armv8_pmuv3", 0x11, -1, -1 },
-  { ARMCortexX1, "ARM Cortex X1", 0x21, 0, 0x6F, 10000, PMU_TICKS_TAKEN_BRANCHES,
+  { ARMCortexX1, "ARM Cortex X1", 0x21, 0, 0x6F, 10000,
+    PMU_TICKS_TAKEN_BRANCHES | PMU_TICKS_COUNTS_NOT_TAKEN,
     "armv8_pmuv3", 0x11, -1, -1 },
   { ARMCortexA520, "ARM Cortex A520", 0, 0, 0, 0, 0 },
-  { ARMCortexA720, "ARM Cortex A720", 0x21, 0, 0x6F, 1000, PMU_TICKS_TAKEN_BRANCHES,
+  { ARMCortexA720, "ARM Cortex A720", 0x21, 0, 0x6F, 1000,
+    PMU_TICKS_TAKEN_BRANCHES | PMU_TICKS_COUNTS_NOT_TAKEN,
     "armv8_pmuv3_0", 0x11, -1, -1 },
-  { AmpereOne, "AmpereOne", 0x21, 0, 0x6F, 1000, PMU_TICKS_TAKEN_BRANCHES,
+  { AmpereOne, "AmpereOne", 0x21, 0, 0x6F, 1000,
+    PMU_TICKS_TAKEN_BRANCHES | PMU_TICKS_COUNTS_NOT_TAKEN,
     "armv8_pmuv3_0", 0x11, -1, -1 },
-  { QualcommOryonX1, "Qualcomm Oryon X1", 0x21, 0, 0x6F, 10000, PMU_TICKS_TAKEN_BRANCHES,
+  { QualcommOryonX1, "Qualcomm Oryon X1", 0x21, 0, 0x6F, 10000,
+    PMU_TICKS_TAKEN_BRANCHES | PMU_TICKS_COUNTS_NOT_TAKEN,
     "armv8_pmuv3", 0x11, -1, -1 },
-  { AppleM1Icestorm, "Apple M1 Icestorm", 0x90, 0, 0, 1000, PMU_TICKS_TAKEN_BRANCHES,
+  { AppleM1Icestorm, "Apple M1 Icestorm", 0x90, 0, 0, 1000,
+    PMU_TICKS_TAKEN_BRANCHES | PMU_TICKS_SKIPS_NOT_TAKEN,
     "apple_icestorm_pmu", 0x8c, -1, -1 },
-  { AppleM1Firestorm, "Apple M1 Firestorm", 0x90, 0, 0, 1000, PMU_TICKS_TAKEN_BRANCHES,
+  { AppleM1Firestorm, "Apple M1 Firestorm", 0x90, 0, 0, 1000,
+    PMU_TICKS_TAKEN_BRANCHES | PMU_TICKS_SKIPS_NOT_TAKEN,
     "apple_firestorm_pmu", 0x8c, -1, -1 },
-  { AppleM2Blizzard, "Apple M2 Blizzard", 0x90, 0, 0, 1000, PMU_TICKS_TAKEN_BRANCHES,
+  { AppleM2Blizzard, "Apple M2 Blizzard", 0x90, 0, 0, 1000,
+    PMU_TICKS_TAKEN_BRANCHES | PMU_TICKS_SKIPS_NOT_TAKEN,
     "apple_blizzard_pmu", 0x8c, -1, -1 },
-  { AppleM2Avalanche, "Apple M2 Avalanche", 0x90, 0, 0, 1000, PMU_TICKS_TAKEN_BRANCHES,
+  { AppleM2Avalanche, "Apple M2 Avalanche", 0x90, 0, 0, 1000,
+    PMU_TICKS_TAKEN_BRANCHES | PMU_TICKS_SKIPS_NOT_TAKEN,
     "apple_avalanche_pmu", 0x8c, -1, -1 },
 };
 
@@ -661,7 +690,8 @@ static void init_attributes() {
   attributes_initialized = true;
 
   auto pmu_uarchs = get_pmu_microarchs();
-  pmu_semantics_flags = PMU_TICKS_RCB | PMU_TICKS_TAKEN_BRANCHES;
+  pmu_semantics_flags = PMU_TICKS_RCB | PMU_TICKS_TAKEN_BRANCHES |
+                        PMU_TICKS_COUNTS_NOT_TAKEN | PMU_TICKS_SKIPS_NOT_TAKEN;
   for (auto &pmu_uarch : pmu_uarchs) {
     if (!(pmu_uarch.flags & (PMU_TICKS_RCB | PMU_TICKS_TAKEN_BRANCHES))) {
       continue;
@@ -1170,6 +1200,34 @@ Ticks PerfCounters::ticks_for_unconditional_direct_branch(Task*) {
 Ticks PerfCounters::ticks_for_direct_call(Task*) {
   DEBUG_ASSERT(attributes_initialized);
   return (pmu_semantics_flags & PMU_TICKS_TAKEN_BRANCHES) ? 1 : 0;
+}
+
+Ticks PerfCounters::ticks_for_taken_conditional_branch(Task*) {
+  DEBUG_ASSERT(attributes_initialized);
+  // Counted both as a conditional branch and as a taken branch.
+  return (pmu_semantics_flags & (PMU_TICKS_RCB | PMU_TICKS_TAKEN_BRANCHES))
+             ? 1 : 0;
+}
+
+bool PerfCounters::ticks_for_not_taken_conditional_branch(Task*,
+                                                           Ticks* ticks) {
+  DEBUG_ASSERT(attributes_initialized);
+  if (pmu_semantics_flags & PMU_TICKS_TAKEN_BRANCHES) {
+    if (pmu_semantics_flags & PMU_TICKS_COUNTS_NOT_TAKEN) {
+      *ticks = 1;
+      return true;
+    }
+    if (pmu_semantics_flags & PMU_TICKS_SKIPS_NOT_TAKEN) {
+      *ticks = 0;
+      return true;
+    }
+    return false;
+  }
+  if (pmu_semantics_flags & PMU_TICKS_RCB) {
+    *ticks = 1;
+    return true;
+  }
+  return false;
 }
 
 static void check_strex(Task* t, ScopedFd& fd_strex_counter) {

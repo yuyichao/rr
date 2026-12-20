@@ -146,6 +146,16 @@ public:
    * Return the number of ticks we need for a direct call.
    */
   static Ticks ticks_for_direct_call(Task*);
+  /**
+   * Return the number of ticks we need for an emulated conditional branch
+   * that is taken.
+   */
+  static Ticks ticks_for_taken_conditional_branch(Task*);
+  /**
+   * When we know how many ticks a conditional branch that isn't taken
+   * counts, set |*ticks| to that and return true.
+   */
+  static bool ticks_for_not_taken_conditional_branch(Task*, Ticks* ticks);
 
   /**
    * Whether PMU on core i is supported.
