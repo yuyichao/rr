@@ -983,14 +983,28 @@ Completion ReplaySession::continue_or_step(ReplayTask* t,
                                            ResumeRequest resume_how) {
   ASSERT(t, !t->remix_execution_enabled());
 
-  if (constraints.command == RUN_SINGLESTEP) {
-    bool ok = t->resume_execution(RESUME_SINGLESTEP, RESUME_WAIT_NO_EXIT, tick_request);
-    ASSERT(t, ok) << "Tracee died unexpectedly";
+  if (constraints.is_singlestep()) {
+    remote_code_ptr start_ip = t->ip();
+    if (constraints.command == RUN_SINGLESTEP) {
+      bool ok = t->resume_execution(RESUME_SINGLESTEP, RESUME_WAIT_NO_EXIT, tick_request);
+      ASSERT(t, ok) << "Tracee died unexpectedly";
+    } else {
+      fast_forward_status |= fast_forward_through_instruction(
+          t, RESUME_SINGLESTEP, constraints.stop_before_states);
+    }
     handle_unrecorded_cpuid_fault_if_enabled(t, constraints);
-  } else if (constraints.command == RUN_SINGLESTEP_FAST_FORWARD) {
-    fast_forward_status |= fast_forward_through_instruction(
-        t, RESUME_SINGLESTEP, constraints.stop_before_states);
-    handle_unrecorded_cpuid_fault_if_enabled(t, constraints);
+    // If the step executed the replay-assist trap, let flush_syscallbuf handle
+    // it as it does when we continue. On aarch64 the trap leaves the ip at
+    // the trap instruction, so stepping again would just trap again.
+    if (t->stop_sig() == SIGTRAP &&
+        t->ip().undo_executed_bkpt(t->arch()) == start_ip) {
+      auto type = AddressSpace::rr_page_syscall_from_exit_point(
+          t->arch(), t->ip().advance_past_executed_bkpt(t->arch()));
+      if (type && type->enabled == AddressSpace::REPLAY_ASSIST) {
+        t->apply_syscall_entry_regs();
+        return INCOMPLETE;
+      }
+    }
   } else {
     bool ok = t->resume_execution(resume_how, RESUME_WAIT_NO_EXIT, tick_request);
     ASSERT(t, ok) << "Tracee died unexpectedly";
@@ -1881,6 +1895,9 @@ Completion ReplaySession::flush_syscallbuf(ReplayTask* t,
     }
 
     if (complete == INCOMPLETE && t->stop_sig() == SIGTRAP) {
+      // When single-stepping, the next iteration then steps the instruction
+      // after the trap, so the trap and the return from the rr page are
+      // one step.
       do_replay_assist(t);
     }
 

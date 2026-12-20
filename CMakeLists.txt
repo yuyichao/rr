@@ -1817,6 +1817,7 @@ set(TESTS_WITH_PROGRAM
   x86/rdtsc_interfering
   read_big_struct
   remove_latest_trace
+  replay_assist_step
   restart_abnormal_exit
   reverse_continue_breakpoint
   reverse_continue_multiprocess
