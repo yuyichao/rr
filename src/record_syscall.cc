@@ -1394,12 +1394,14 @@ static void record_v4l2_buffer_change(RecordTask* t, int fd, uint64_t cookie) {
 
 template <typename Arch>
 static void record_v4l2_buffer_contents(RecordTask* t) {
-  remote_ptr<typename Arch::v4l2_buffer> bufp = t->regs().arg3();
+  // On aarch64 the first argument register holds the result by now.
+  const Registers& entry_regs = TaskSyscallState::get(t).syscall_entry_registers;
+  remote_ptr<typename Arch::v4l2_buffer> bufp = entry_regs.arg3();
   auto buf = t->read_mem(bufp);
 
   switch (buf.memory) {
     case V4L2_MEMORY_MMAP:
-      record_v4l2_buffer_change(t, (int)t->regs().arg1_signed(), buf.m.offset);
+      record_v4l2_buffer_change(t, (int)entry_regs.arg1_signed(), buf.m.offset);
       return;
 
     default:
